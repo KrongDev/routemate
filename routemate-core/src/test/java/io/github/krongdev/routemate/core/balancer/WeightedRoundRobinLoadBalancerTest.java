@@ -3,10 +3,17 @@ package io.github.krongdev.routemate.core.balancer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -112,5 +119,118 @@ class WeightedRoundRobinLoadBalancerTest {
 
         assertEquals(9, counts.get("A"));
         assertEquals(1, counts.get("B"));
+    }
+
+    @Test
+    @DisplayName("Should split selections by weight across all healthy keys")
+    void distributesByWeightAcrossHealthyKeys() {
+        WeightedRoundRobinLoadBalancer lb = new WeightedRoundRobinLoadBalancer(Map.of("A", 3, "B", 1, "C", 1));
+
+        assertEquals(Map.of("A", 300, "B", 100, "C", 100), countSelections(lb, List.of("A", "B", "C"), 500));
+    }
+
+    @Test
+    @DisplayName("Should split selections by the weights of the healthy keys only")
+    void distributesByWeightsOfHealthyKeysOnly() {
+        WeightedRoundRobinLoadBalancer lb = new WeightedRoundRobinLoadBalancer(Map.of("A", 3, "B", 1, "C", 1));
+
+        assertEquals(Map.of("B", 250, "C", 250), countSelections(lb, List.of("B", "C"), 500));
+    }
+
+    @Test
+    @DisplayName("Should give a healthy key without a configured weight the weight 1")
+    void healthyKeyWithoutWeightHasWeightOne() {
+        WeightedRoundRobinLoadBalancer lb = new WeightedRoundRobinLoadBalancer(Map.of("A", 2));
+
+        assertEquals(Map.of("A", 200, "D", 100), countSelections(lb, List.of("A", "D"), 300));
+    }
+
+    @Test
+    @DisplayName("Should select without error when the total weight exceeds Integer.MAX_VALUE")
+    void selectsWhenTotalWeightExceedsIntegerMax() {
+        WeightedRoundRobinLoadBalancer lb = new WeightedRoundRobinLoadBalancer(
+                Map.of("A", Integer.MAX_VALUE, "B", Integer.MAX_VALUE));
+        List<String> keys = List.of("A", "B");
+
+        for (int i = 0; i < 10; i++) {
+            String selected = lb.select(keys);
+            assertTrue(keys.contains(selected), "selected " + selected);
+        }
+    }
+
+    @Test
+    @DisplayName("Should reject a weight map with a null key or value and keep the previous weights")
+    void rejectsNullEntriesAndKeepsPreviousWeights() {
+        WeightedRoundRobinLoadBalancer lb = new WeightedRoundRobinLoadBalancer(Map.of("A", 3, "B", 1));
+
+        Map<String, Integer> nullValue = new HashMap<>();
+        nullValue.put("A", null);
+        nullValue.put("B", 5);
+        IllegalArgumentException valueError = assertThrows(IllegalArgumentException.class,
+                () -> lb.updateWeights(nullValue));
+        assertTrue(valueError.getMessage().contains("A"), valueError.getMessage());
+
+        Map<String, Integer> nullKey = new HashMap<>();
+        nullKey.put(null, 2);
+        nullKey.put("B", 5);
+        assertThrows(IllegalArgumentException.class, () -> lb.updateWeights(nullKey));
+
+        assertEquals(Map.of("A", 300, "B", 100), countSelections(lb, List.of("A", "B"), 400));
+    }
+
+    @Test
+    @DisplayName("setWeight and removeWeight change one key and keep the weights of the others")
+    void setWeightAndRemoveWeightChangeOnlyOneKey() {
+        WeightedRoundRobinLoadBalancer lb = new WeightedRoundRobinLoadBalancer(Map.of("A", 3, "B", 1));
+        List<String> keys = List.of("A", "B", "C");
+
+        lb.setWeight("C", 2);
+        assertEquals(Map.of("A", 300, "B", 100, "C", 200), countSelections(lb, keys, 600));
+
+        lb.removeWeight("A");
+        assertEquals(Map.of("A", 100, "B", 100, "C", 200), countSelections(lb, keys, 400));
+
+        assertThrows(IllegalArgumentException.class, () -> lb.setWeight(null, 1));
+    }
+
+    @Test
+    @DisplayName("Should keep the weight ratio when many threads select at once")
+    void keepsRatioUnderConcurrentSelection() throws Exception {
+        WeightedRoundRobinLoadBalancer lb = new WeightedRoundRobinLoadBalancer(Map.of("A", 3, "B", 1, "C", 1));
+        List<String> keys = List.of("A", "B", "C");
+        int threads = 8;
+        int selectionsPerThread = 1_000;
+        Map<String, Integer> counts = new ConcurrentHashMap<>();
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int t = 0; t < threads; t++) {
+                futures.add(executor.submit(() -> {
+                    start.await();
+                    for (int i = 0; i < selectionsPerThread; i++) {
+                        counts.merge(lb.select(keys), 1, Integer::sum);
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (Future<?> future : futures) {
+                future.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        // 8000 selections are a multiple of the total weight 5, so the split is exact.
+        assertEquals(Map.of("A", 4800, "B", 1600, "C", 1600), counts);
+    }
+
+    private static Map<String, Integer> countSelections(LoadBalancer lb, List<String> healthyKeys, int times) {
+        Map<String, Integer> counts = new HashMap<>();
+        for (int i = 0; i < times; i++) {
+            counts.merge(lb.select(healthyKeys), 1, Integer::sum);
+        }
+        return counts;
     }
 }

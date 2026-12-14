@@ -9,6 +9,13 @@ All notable changes to this project are documented in this file.
 ### Changed
 
 - `DataSourceRouter` rejects a read replica named `WRITE`, a blank name, a `null` DataSource, and a name that is already registered. `WRITE` is the key of the write DataSource, and a replica with that name used to replace it silently.
+- `LoadBalancer` has two new default methods, `setWeight(String, int)` and `removeWeight(String)`. `DataSourceRouter` calls them when a replica is added or removed at runtime. `updateWeights(Map)` keeps replacing the whole configuration. A custom `LoadBalancer` keeps receiving `updateWeights(Map.of(key, weight))` on add unless it overrides `setWeight`.
+
+### Fixed
+
+- Adding a read replica at runtime no longer discards the weights of the existing replicas. Before, every read went to the newly added replica under the weighted round-robin strategy.
+- Weighted round-robin now distributes reads by the weights of the healthy replicas only. Before, when a replica was unhealthy its share went to the next replica in the list instead of being split by weight.
+- A removed replica is taken out of routing before its pool is closed.
 
 ### Build
 

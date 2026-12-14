@@ -67,7 +67,7 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         return "WRITE";
     }
 
-    public void setReadDataSources(Map<String, DataSource> readDataSources) {
+    public synchronized void setReadDataSources(Map<String, DataSource> readDataSources) {
         if (readDataSources != null) {
             readDataSources.forEach(DataSourceRouter::validateReadDataSource);
         }
@@ -113,30 +113,47 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         this.readDataSourceKeys.add(key);
         refreshRouting();
 
-        // Notify LoadBalancer about new weight
+        // Notify LoadBalancer about the weight of the new key only
         if (loadBalancer != null) {
-            loadBalancer.updateWeights(Map.of(key, weight)); // This merges usually
+            try {
+                loadBalancer.setWeight(key, weight);
+            } catch (RuntimeException e) {
+                // Undo the registration: the caller closes the pool when this method fails.
+                this.readDataSources.remove(key);
+                this.readDataSourceKeys.remove(key);
+                refreshRouting();
+                throw e;
+            }
         }
     }
 
     public synchronized void removeReadDataSource(String key) {
         log.info("Removing Read DataSource [{}]", key);
         DataSource ds = this.readDataSources.remove(key);
-        this.readDataSourceKeys.remove(key);
+        boolean listed = this.readDataSourceKeys.remove(key);
         this.unhealthyKeys.remove(key);
-
-        // Close if managed
-        if (ds instanceof com.zaxxer.hikari.HikariDataSource) {
-            ((com.zaxxer.hikari.HikariDataSource) ds).close();
-        } else if (ds instanceof java.io.Closeable) {
-            try {
-                ((java.io.Closeable) ds).close();
-            } catch (java.io.IOException e) {
-                log.warn("Error closing DataSource [{}]", key, e);
-            }
+        if (ds == null && !listed) {
+            return;
         }
 
+        // Take the replica out of routing before forgetting its weight and closing its pool
         refreshRouting();
+        try {
+            if (loadBalancer != null) {
+                loadBalancer.removeWeight(key);
+            }
+        } finally {
+            // Close if managed
+            if (ds instanceof com.zaxxer.hikari.HikariDataSource) {
+                ((com.zaxxer.hikari.HikariDataSource) ds).close();
+            } else if (ds instanceof java.io.Closeable) {
+                try {
+                    ((java.io.Closeable) ds).close();
+                } catch (java.io.IOException e) {
+                    log.warn("Error closing DataSource [{}]", key, e);
+                }
+            }
+        }
     }
 
     private static void validateReadDataSource(String key, DataSource dataSource) {
@@ -167,7 +184,7 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         super.afterPropertiesSet();
     }
 
-    public void updateWeights(Map<String, Integer> newWeights) {
+    public synchronized void updateWeights(Map<String, Integer> newWeights) {
         if (loadBalancer != null) {
             loadBalancer.updateWeights(newWeights);
         }

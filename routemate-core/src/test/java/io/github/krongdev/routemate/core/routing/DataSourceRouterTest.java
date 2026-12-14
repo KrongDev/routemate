@@ -1,20 +1,40 @@
 package io.github.krongdev.routemate.core.routing;
 
+import io.github.krongdev.routemate.core.balancer.LoadBalancer;
 import io.github.krongdev.routemate.core.balancer.RoundRobinLoadBalancer;
+import io.github.krongdev.routemate.core.balancer.WeightedRoundRobinLoadBalancer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
+import java.io.Closeable;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.withSettings;
 
 class DataSourceRouterTest {
 
@@ -169,6 +189,176 @@ class DataSourceRouterTest {
         assertThat(router.getReadDataSourceKeys()).containsOnlyOnce("read1");
         assertThat(router.getDataSource("read1")).isSameAs(readDataSource1);
         assertInitialReplicasUnchanged();
+    }
+
+    @Test
+    @DisplayName("Adding a replica at runtime keeps the weights of the existing replicas")
+    void addReadDataSourceKeepsExistingWeights() {
+        DataSourceRouter weighted = weightedRouterWithS1AndS2();
+
+        weighted.addReadDataSource("s3", mock(DataSource.class), 1);
+
+        assertThat(countReads(weighted, 400)).isEqualTo(Map.of("s1", 100, "s2", 200, "s3", 100));
+    }
+
+    @Test
+    @DisplayName("Removing a replica forgets its weight and keeps the weights of the other replicas")
+    void removeReadDataSourceForgetsOnlyItsWeight() {
+        DataSourceRouter weighted = weightedRouterWithS1AndS2();
+        weighted.addReadDataSource("s3", mock(DataSource.class), 1);
+
+        weighted.removeReadDataSource("s2");
+        assertThat(countReads(weighted, 200)).isEqualTo(Map.of("s1", 100, "s3", 100));
+
+        weighted.addReadDataSource("s2", mock(DataSource.class), 1);
+        assertThat(countReads(weighted, 300)).isEqualTo(Map.of("s1", 100, "s2", 100, "s3", 100));
+    }
+
+    @Test
+    @DisplayName("removeReadDataSource takes the replica out of routing before closing its pool")
+    void removeReadDataSourceStopsRoutingBeforeClosingPool() throws Exception {
+        DataSource closeable = mock(DataSource.class, withSettings().extraInterfaces(Closeable.class));
+        router.addReadDataSource("read3", closeable, 1);
+        List<Boolean> routedWhenClosed = new ArrayList<>();
+        doAnswer(invocation -> {
+            routedWhenClosed.add(router.getResolvedDataSources().containsKey("read3"));
+            return null;
+        }).when((Closeable) closeable).close();
+
+        router.removeReadDataSource("read3");
+
+        assertThat(routedWhenClosed).containsExactly(false);
+    }
+
+    @Test
+    @DisplayName("removeReadDataSource forgets the weight after the replica leaves routing and before its pool is closed")
+    void removeReadDataSourceForgetsWeightBetweenRoutingAndClose() throws Exception {
+        LoadBalancer balancer = mock(LoadBalancer.class);
+        router.setLoadBalancer(balancer);
+        DataSource closeable = mock(DataSource.class, withSettings().extraInterfaces(Closeable.class));
+        router.addReadDataSource("read3", closeable, 1);
+        List<String> events = new ArrayList<>();
+        doAnswer(invocation -> {
+            events.add("removeWeight, routed=" + router.getResolvedDataSources().containsKey("read3"));
+            return null;
+        }).when(balancer).removeWeight("read3");
+        doAnswer(invocation -> {
+            events.add("close");
+            return null;
+        }).when((Closeable) closeable).close();
+
+        router.removeReadDataSource("read3");
+
+        assertThat(events).containsExactly("removeWeight, routed=false", "close");
+    }
+
+    @Test
+    @DisplayName("removeReadDataSource with an unknown key changes nothing")
+    void removeReadDataSourceWithUnknownKeyChangesNothing() {
+        LoadBalancer balancer = mock(LoadBalancer.class);
+        router.setLoadBalancer(balancer);
+
+        assertThatCode(() -> router.removeReadDataSource("missing")).doesNotThrowAnyException();
+
+        verify(balancer, never()).removeWeight(any());
+        assertInitialReplicasUnchanged();
+    }
+
+    @Test
+    @DisplayName("addReadDataSource rolls back the registration when the load balancer rejects the weight")
+    void addReadDataSourceRollsBackWhenSetWeightFails() {
+        LoadBalancer balancer = mock(LoadBalancer.class);
+        doThrow(new IllegalStateException("weight rejected")).when(balancer).setWeight("read3", 1);
+        router.setLoadBalancer(balancer);
+
+        assertThatThrownBy(() -> router.addReadDataSource("read3", mock(DataSource.class), 1))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("weight rejected");
+
+        assertThat(router.getReadDataSourceKeys()).doesNotContain("read3");
+        assertThat(router.getReadDataSources()).doesNotContainKey("read3");
+        assertThat(router.getResolvedDataSources()).doesNotContainKey("read3");
+        assertInitialReplicasUnchanged();
+    }
+
+    @Test
+    @DisplayName("A LoadBalancer that does not override setWeight receives updateWeights with the added key only")
+    void customLoadBalancerReceivesSingleKeyUpdateOnAdd() {
+        LoadBalancer custom = mock(LoadBalancer.class, CALLS_REAL_METHODS);
+        router.setLoadBalancer(custom);
+
+        router.addReadDataSource("read3", mock(DataSource.class), 4);
+        router.removeReadDataSource("read3");
+
+        verify(custom).updateWeights(Map.of("read3", 4));
+        verify(custom).removeWeight("read3");
+        verify(custom, times(1)).updateWeights(any());
+    }
+
+    @Test
+    @DisplayName("Concurrent addReadDataSource calls with distinct keys register every key once")
+    void concurrentAddReadDataSourceRegistersEveryKeyOnce() throws Exception {
+        int threads = 8;
+        int keysPerThread = 25;
+        Map<String, DataSource> added = new HashMap<>();
+        for (int t = 0; t < threads; t++) {
+            for (int i = 0; i < keysPerThread; i++) {
+                added.put("replica-" + t + "-" + i, mock(DataSource.class));
+            }
+        }
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int t = 0; t < threads; t++) {
+                String prefix = "replica-" + t + "-";
+                futures.add(executor.submit(() -> {
+                    start.await();
+                    for (int i = 0; i < keysPerThread; i++) {
+                        router.addReadDataSource(prefix + i, added.get(prefix + i), 1);
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (Future<?> future : futures) {
+                future.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        Map<String, DataSource> expected = new HashMap<>(added);
+        expected.put("read1", readDataSource1);
+        expected.put("read2", readDataSource2);
+        assertThat(router.getReadDataSourceKeys()).containsExactlyInAnyOrderElementsOf(expected.keySet());
+        assertThat(router.getReadDataSources()).isEqualTo(expected);
+        Map<Object, DataSource> expectedTargets = new HashMap<>(expected);
+        expectedTargets.put(RoutingContext.WRITE, writeDataSource);
+        assertThat(router.getResolvedDataSources()).isEqualTo(expectedTargets);
+    }
+
+    private DataSourceRouter weightedRouterWithS1AndS2() {
+        DataSourceRouter weighted = new DataSourceRouter(writeDataSource,
+                new WeightedRoundRobinLoadBalancer(Map.of("s1", 1, "s2", 2)));
+        Map<String, DataSource> replicas = new LinkedHashMap<>();
+        replicas.put("s1", mock(DataSource.class));
+        replicas.put("s2", mock(DataSource.class));
+        weighted.setReadDataSources(replicas);
+        return weighted;
+    }
+
+    private static Map<Object, Integer> countReads(DataSourceRouter target, int reads) {
+        Map<Object, Integer> counts = new HashMap<>();
+        RoutingContext.set(RoutingContext.READ);
+        try {
+            for (int i = 0; i < reads; i++) {
+                counts.merge(target.determineCurrentLookupKey(), 1, Integer::sum);
+            }
+        } finally {
+            RoutingContext.clear();
+        }
+        return counts;
     }
 
     private void assertInitialReplicasUnchanged() {
