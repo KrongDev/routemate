@@ -6,7 +6,7 @@ plugins {
 }
 
 dependencies {
-    api "io.github.krongdev:routemate-core:1.0.0"
+    api project(':routemate-core')
 
     implementation "org.springframework.boot:spring-boot-starter-aop:${springBootVersion}"
     implementation "org.springframework.boot:spring-boot-autoconfigure:${springBootVersion}"
