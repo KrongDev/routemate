@@ -113,10 +113,15 @@ public class DataSourceHealthChecker implements SmartLifecycle {
                     timeoutSec = 1;
                 return conn.isValid(timeoutSec);
             }
-        } catch (SQLException | RuntimeException e) {
+        } catch (SQLException e) {
+            // The exception type and the SQLState only: the driver message can carry the JDBC URL or credentials
+            log.warn("Health check failed for [{}]: {}, SQLState [{}]", key, e.getClass().getName(), e.getSQLState());
+            return false;
+        } catch (RuntimeException e) {
             // A RuntimeException (e.g. a pool without a URL or driver) must not end the
             // scheduled task: scheduleAtFixedRate never runs a task again after it throws.
-            log.warn("Health check failed for [{}]: {}", key, e.getMessage());
+            // The exception type only: HikariCP puts the JDBC URL into the message of some of them.
+            log.warn("Health check failed for [{}]: {}", key, e.getClass().getName());
             return false;
         }
     }

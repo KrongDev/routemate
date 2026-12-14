@@ -14,6 +14,8 @@ dependencies {
     implementation "org.springframework:spring-tx:${springFrameworkVersion}"
     implementation "org.aspectj:aspectjweaver:${aspectjVersion}"
     implementation "jakarta.annotation:jakarta.annotation-api:${jakartaAnnotationVersion}"
+
+    testImplementation 'ch.qos.logback:logback-classic'
 }
 
 mavenPublishing {

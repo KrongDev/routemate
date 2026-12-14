@@ -10,6 +10,7 @@ All notable changes to this project are documented in this file.
 
 - The HTTP management endpoints (`POST /routemate/api/datasources`, `DELETE /routemate/api/datasources/{key}`) are no longer registered by default. They are unauthenticated and make the server connect to a JDBC URL taken from the request. Set `routemate.management.http.enabled=true` to register them, restrict them to administrators with your application's security configuration, and restrict which hosts the server may connect to. **This changes the default behaviour of 1.0.1.** The condition also applies when the application's component scan covers the `io.github.krongdev.routemate.management` package.
 - `DataSourceManager` no longer writes JDBC URLs or driver error messages in its own log messages, since both can carry credentials. The failure cause is still available on the exception it throws.
+- A failed health check logs the replica key, the exception type and, for a `SQLException`, its SQLState instead of the driver's error message. HikariCP and JDBC drivers can put the JDBC URL, the host or the user name into that message, and the check runs every 5 seconds by default.
 
 ### Changed
 
