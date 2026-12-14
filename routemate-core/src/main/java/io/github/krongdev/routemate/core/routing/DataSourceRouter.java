@@ -39,7 +39,6 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
     private LoadBalancer loadBalancer;
 
     public DataSourceRouter(DataSource writeDataSource, LoadBalancer loadBalancer) {
-        log.error("WRITE DS CLASS = {}", writeDataSource.getClass());
         this.writeDataSource = writeDataSource;
         this.loadBalancer = loadBalancer != null ? loadBalancer : new RoundRobinLoadBalancer();
         refreshRouting();
@@ -69,6 +68,9 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
     }
 
     public void setReadDataSources(Map<String, DataSource> readDataSources) {
+        if (readDataSources != null) {
+            readDataSources.forEach(DataSourceRouter::validateReadDataSource);
+        }
         this.readDataSources.clear();
         this.readDataSourceKeys.clear();
         if (readDataSources != null) {
@@ -102,6 +104,10 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
     // Weights are delegated to LoadBalancer
 
     public synchronized void addReadDataSource(String key, DataSource dataSource, int weight) {
+        validateReadDataSource(key, dataSource);
+        if (readDataSources.containsKey(key) || readDataSourceKeys.contains(key)) {
+            throw new IllegalStateException("Read DataSource key [" + key + "] is already registered");
+        }
         log.info("Adding Read DataSource [{}] with weight [{}]", key, weight);
         this.readDataSources.put(key, dataSource);
         this.readDataSourceKeys.add(key);
@@ -133,12 +139,26 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         refreshRouting();
     }
 
-    private void refreshRouting() {
-        Map<Object, Object> targetDataSources = new HashMap<>();
-        if (writeDataSource != null) {
-            targetDataSources.put("WRITE", writeDataSource);
+    private static void validateReadDataSource(String key, DataSource dataSource) {
+        if (key == null || key.trim().isEmpty()) {
+            throw new IllegalArgumentException("Read DataSource key must not be blank: [" + key + "]");
         }
-        targetDataSources.putAll(readDataSources);
+        if (RoutingContext.WRITE.equals(key)) {
+            throw new IllegalArgumentException(
+                    "Read DataSource key [" + key + "] is reserved for the write DataSource");
+        }
+        if (dataSource == null) {
+            throw new IllegalArgumentException("Read DataSource [" + key + "] must not be null");
+        }
+    }
+
+    private void refreshRouting() {
+        Map<Object, Object> targetDataSources = new HashMap<>(readDataSources);
+        // The write key always resolves to the write DataSource, whatever the replica map holds.
+        targetDataSources.remove(RoutingContext.WRITE);
+        if (writeDataSource != null) {
+            targetDataSources.put(RoutingContext.WRITE, writeDataSource);
+        }
 
         super.setTargetDataSources(targetDataSources);
         if (writeDataSource != null) {
