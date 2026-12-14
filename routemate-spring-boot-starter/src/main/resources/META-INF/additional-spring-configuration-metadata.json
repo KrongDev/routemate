@@ -1,0 +1,16 @@
+{
+  "properties": [
+    {
+      "name": "routemate.management.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Whether to register the DataSourceManager bean that adds and removes read replicas at runtime.",
+      "defaultValue": true
+    },
+    {
+      "name": "routemate.management.http.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Whether to register the unauthenticated HTTP endpoints POST /routemate/api/datasources and DELETE /routemate/api/datasources/{key}. Requires routemate.management.enabled and a web application. Restrict access to administrators before enabling.",
+      "defaultValue": false
+    }
+  ]
+}

@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file.
 
 > Releasing these changes requires publishing new versions of both `routemate-core` and `routemate-spring-boot-starter`. The starter now builds against the core module in this repository, and `1.0.0` / `1.0.1` on Maven Central do not contain these changes.
 
+### Security
+
+- The HTTP management endpoints (`POST /routemate/api/datasources`, `DELETE /routemate/api/datasources/{key}`) are no longer registered by default. They are unauthenticated and make the server connect to a JDBC URL taken from the request. Set `routemate.management.http.enabled=true` to register them, restrict them to administrators with your application's security configuration, and restrict which hosts the server may connect to. **This changes the default behaviour of 1.0.1.** The condition also applies when the application's component scan covers the `io.github.krongdev.routemate.management` package.
+
 ### Changed
 
 - `DataSourceRouter` rejects a read replica named `WRITE`, a blank name, a `null` DataSource, and a name that is already registered. `WRITE` is the key of the write DataSource, and a replica with that name used to replace it silently.
@@ -17,6 +21,7 @@ All notable changes to this project are documented in this file.
 - Weighted round-robin now distributes reads by the weights of the healthy replicas only. Before, when a replica was unhealthy its share went to the next replica in the list instead of being split by weight.
 - A health check that throws an unchecked exception for one replica no longer stops health checking for every replica. The replica is marked unhealthy and the next check runs as scheduled.
 - A removed replica is taken out of routing before its pool is closed.
+- `DELETE /routemate/api/datasources/{key}` now resolves its path variable. It failed before because the starter is not compiled with `-parameters`.
 
 ### Build
 

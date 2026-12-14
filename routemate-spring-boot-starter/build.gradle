@@ -15,6 +15,16 @@ dependencies {
     compileOnly "org.springframework.boot:spring-boot-starter-jdbc:${springBootVersion}"
 
     annotationProcessor "org.springframework.boot:spring-boot-configuration-processor:${springBootVersion}"
+
+    testImplementation "org.springframework.boot:spring-boot-starter-test"
+    testImplementation "org.springframework.boot:spring-boot-starter-web"
+    testImplementation "org.springframework.boot:spring-boot-starter-jdbc"
+    testRuntimeOnly "com.h2database:h2"
+}
+
+// Lets the configuration processor merge META-INF/additional-spring-configuration-metadata.json
+tasks.named('compileJava') {
+    inputs.files(tasks.named('processResources'))
 }
 
 mavenPublishing {

@@ -10,13 +10,14 @@ import io.github.krongdev.routemate.core.health.DataSourceHealthChecker;
 import io.github.krongdev.routemate.core.routing.DataSourceRouter;
 import io.github.krongdev.routemate.management.DataSourceManagementController;
 import io.github.krongdev.routemate.management.DataSourceManager;
+import io.github.krongdev.routemate.management.ManagementHttpEndpointCondition;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Primary;
 
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
@@ -146,8 +147,7 @@ public class RoutemateAutoConfiguration {
     }
 
     @Bean
-    @ConditionalOnProperty(prefix = "routemate.management", name = "enabled", havingValue = "true", matchIfMissing = true)
-    @ConditionalOnWebApplication
+    @Conditional(ManagementHttpEndpointCondition.class)
     public DataSourceManagementController dataSourceManagementController(
             DataSourceManager manager) {
         return new DataSourceManagementController(manager);
