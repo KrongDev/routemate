@@ -29,7 +29,7 @@ public class DataSourceManager {
     }
 
     public void addReadDataSource(String key, String url, String username, String password, int weight) {
-        if (key == null || key.isBlank())
+        if (isBlankKey(key))
             throw new IllegalArgumentException("key must not be empty");
         if (url == null || url.trim().isEmpty())
             throw new IllegalArgumentException("url must not be empty");
@@ -74,7 +74,7 @@ public class DataSourceManager {
     }
 
     public void removeReadDataSource(String key) {
-        if (key == null || key.isBlank())
+        if (isBlankKey(key))
             throw new IllegalArgumentException("key must not be empty");
 
         log.warn("Removing Read DataSource: key=[{}]", key);
@@ -93,5 +93,12 @@ public class DataSourceManager {
 
         // The router closes the removed DataSource
         router.removeReadDataSource(key);
+    }
+
+    /** A key is blank when it is null or every code point is whitespace, a space character or a control character. */
+    private static boolean isBlankKey(String key) {
+        return key == null || key.codePoints().allMatch(codePoint -> Character.isWhitespace(codePoint)
+                || Character.isSpaceChar(codePoint)
+                || Character.isISOControl(codePoint));
     }
 }

@@ -163,7 +163,9 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         } finally {
             // The router owns closing a removed replica: once, whether or not removeWeight threw.
             // AutoCloseable covers HikariDataSource and java.io.Closeable.
-            if (ds instanceof AutoCloseable closeable) {
+            if (ds instanceof AutoCloseable && isStillInUse(ds)) {
+                log.info("Not closing removed Read DataSource [{}]: it is still in use", key);
+            } else if (ds instanceof AutoCloseable closeable) {
                 try {
                     closeable.close();
                 } catch (Exception e) {
@@ -177,8 +179,24 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         }
     }
 
+    /**
+     * Whether a removed DataSource is the same object as the write DataSource (or its target, when the write
+     * DataSource is a proxy) or as a DataSource still registered under another read key.
+     */
+    private boolean isStillInUse(DataSource removed) {
+        if (removed == writeDataSource || removed == unwrapTarget(writeDataSource)) {
+            return true;
+        }
+        for (DataSource registered : readDataSources.values()) {
+            if (registered == removed) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void validateReadDataSource(String key, DataSource dataSource) {
-        if (key == null || key.isBlank()) {
+        if (isBlankKey(key)) {
             throw new IllegalArgumentException("Read DataSource key must not be blank: [" + key + "]");
         }
         if (RoutingContext.WRITE.equals(key)) {
@@ -188,6 +206,13 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         if (dataSource == null) {
             throw new IllegalArgumentException("Read DataSource [" + key + "] must not be null");
         }
+    }
+
+    /** A key is blank when it is null or every code point is whitespace, a space character or a control character. */
+    private static boolean isBlankKey(String key) {
+        return key == null || key.codePoints().allMatch(codePoint -> Character.isWhitespace(codePoint)
+                || Character.isSpaceChar(codePoint)
+                || Character.isISOControl(codePoint));
     }
 
     private void refreshRouting() {

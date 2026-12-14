@@ -140,6 +140,23 @@ class DataSourceManagerTest {
         assertThat(appender.list).isEmpty();
     }
 
+    @Test
+    @DisplayName("A key made only of whitespace, space or control characters is rejected, a key with a visible character is not")
+    void keyOfOnlyInvisibleCharactersIsRejected() {
+        for (String key : new String[] { "\u0000", "\u2003" }) {
+            assertThatThrownBy(() -> manager.addReadDataSource(key, "jdbc:h2:mem:routemate-invisible-key", "sa", "", 1))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("key must not be empty");
+        }
+        assertThat(router.getReadDataSourceKeys()).isEmpty();
+
+        manager.addReadDataSource("r\u0000", "jdbc:h2:mem:routemate-visible-key", "sa", "", 1);
+        assertThat(router.getReadDataSourceKeys()).containsExactly("r\u0000");
+
+        // Close the pool that the add opened
+        manager.removeReadDataSource("r\u0000");
+    }
+
     private void assertNoEventCarriesMarkerOrThrowable() {
         assertThat(appender.list).allSatisfy(event -> {
             assertThat(event.getFormattedMessage()).doesNotContain(MARKER);

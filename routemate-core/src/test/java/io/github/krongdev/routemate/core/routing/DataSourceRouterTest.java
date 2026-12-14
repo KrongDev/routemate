@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import org.springframework.aop.framework.ProxyFactory;
 
 import javax.sql.DataSource;
 import java.io.Closeable;
@@ -525,6 +526,66 @@ class DataSourceRouterTest {
                 .hasMessage("Read DataSource key must not be blank: [" + emSpace + "]");
 
         assertInitialReplicasUnchanged();
+    }
+
+    @Test
+    @DisplayName("Removing a read key does not close a DataSource that is also the write DataSource")
+    void removeReadDataSourceDoesNotCloseWriteDataSource() throws Exception {
+        DataSource shared = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        DataSourceRouter sharing = new DataSourceRouter(shared, new RoundRobinLoadBalancer());
+        sharing.addReadDataSource("r1", shared, 1);
+
+        sharing.removeReadDataSource("r1");
+
+        verify((AutoCloseable) shared, never()).close();
+        assertThat(sharing.getReadDataSourceKeys()).isEmpty();
+        assertThat(sharing.getResolvedDataSources().get(RoutingContext.WRITE)).isSameAs(shared);
+    }
+
+    @Test
+    @DisplayName("Removing a read key does not close a DataSource that is the target of a proxied write DataSource")
+    void removeReadDataSourceDoesNotCloseTargetOfProxiedWriteDataSource() throws Exception {
+        DataSource shared = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        ProxyFactory proxyFactory = new ProxyFactory();
+        proxyFactory.setTarget(shared);
+        proxyFactory.setInterfaces(DataSource.class);
+        DataSource proxiedWrite = (DataSource) proxyFactory.getProxy();
+        DataSourceRouter sharing = new DataSourceRouter(proxiedWrite, new RoundRobinLoadBalancer());
+        sharing.addReadDataSource("r1", shared, 1);
+
+        sharing.removeReadDataSource("r1");
+
+        verify((AutoCloseable) shared, never()).close();
+    }
+
+    @Test
+    @DisplayName("A DataSource registered under two read keys is closed only when the last key is removed")
+    void removeReadDataSourceClosesSharedReplicaWithItsLastKey() throws Exception {
+        DataSource shared = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        router.addReadDataSource("r1", shared, 1);
+        router.addReadDataSource("r2", shared, 1);
+
+        router.removeReadDataSource("r1");
+        verify((AutoCloseable) shared, never()).close();
+
+        router.removeReadDataSource("r2");
+        verify((AutoCloseable) shared, times(1)).close();
+        assertInitialReplicasUnchanged();
+    }
+
+    @Test
+    @DisplayName("A key made only of whitespace, space or control characters is rejected, a key with a visible character is not")
+    void keyOfOnlyInvisibleCharactersIsRejected() {
+        for (String key : new String[] { "\u0000", "\u2003" }) {
+            assertThatThrownBy(() -> router.addReadDataSource(key, mock(DataSource.class), 1))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Read DataSource key must not be blank: [" + key + "]");
+        }
+        assertInitialReplicasUnchanged();
+
+        DataSource visible = mock(DataSource.class);
+        router.addReadDataSource("r\u0000", visible, 1);
+        assertThat(router.getDataSource("r\u0000")).isSameAs(visible);
     }
 
     private static List<ILoggingEvent> captureRouterLog(Runnable action) {
