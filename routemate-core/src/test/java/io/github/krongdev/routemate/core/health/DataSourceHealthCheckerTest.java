@@ -119,6 +119,33 @@ class DataSourceHealthCheckerTest {
         verify(router).markUnhealthy("replica-x");
     }
 
+    @Test
+    @DisplayName("A SQLState in the standard five-character form is logged")
+    void standardSqlStateIsLogged() throws Exception {
+        List<ILoggingEvent> events = checkOnceAndCaptureLog(new SQLException("connection refused", "08001"));
+
+        assertThat(events)
+                .filteredOn(event -> event.getLevel() == Level.WARN)
+                .singleElement()
+                .satisfies(event -> assertThat(event.getFormattedMessage())
+                        .isEqualTo("Health check failed for [replica-x]: java.sql.SQLException, SQLState [08001]"));
+    }
+
+    @Test
+    @DisplayName("A SQLState that is not in the standard five-character form is left out of the log")
+    void nonStandardSqlStateIsNotLogged() throws Exception {
+        // SQLException does not check the format, so a driver can put any text into the SQLState
+        List<ILoggingEvent> events = checkOnceAndCaptureLog(
+                new SQLException("connection refused", MARKER + "-sqlstate-xyz"));
+
+        assertThat(events)
+                .filteredOn(event -> event.getLevel() == Level.WARN)
+                .singleElement()
+                .satisfies(event -> assertThat(event.getFormattedMessage())
+                        .isEqualTo("Health check failed for [replica-x]: java.sql.SQLException"));
+        assertNoEventCarriesMarkerOrThrowable(events);
+    }
+
     private List<ILoggingEvent> checkOnceAndCaptureLog(Exception failure) throws Exception {
         DataSource failing = mock(DataSource.class);
         when(failing.getConnection()).thenThrow(failure);

@@ -415,6 +415,45 @@ class DataSourceRouterTest {
     }
 
     @Test
+    @DisplayName("addReadDataSource keeps the first exception and finishes the rollback when undoing the registration fails too")
+    void addReadDataSourceFinishesRollbackWhenRollbackFails() {
+        DataSource rejected = mock(DataSource.class);
+        LoadBalancer balancer = mock(LoadBalancer.class);
+        // refreshRouting() calls super.afterPropertiesSet() directly, so an override of afterPropertiesSet() is
+        // never reached; resolveSpecifiedDataSource() is the hook that the refresh calls on this object.
+        DataSourceRouter failing = new DataSourceRouter(writeDataSource, balancer) {
+            private boolean publishFailed;
+
+            @Override
+            protected DataSource resolveSpecifiedDataSource(Object dataSource) {
+                if (dataSource == rejected) {
+                    publishFailed = true;
+                    throw new IllegalStateException("publish failed");
+                }
+                if (publishFailed) {
+                    // The rollback's own refresh of the routing targets fails as well
+                    publishFailed = false;
+                    throw new IllegalStateException("rollback failed");
+                }
+                return super.resolveSpecifiedDataSource(dataSource);
+            }
+        };
+        failing.addReadDataSource("read1", mock(DataSource.class), 1);
+
+        assertThatThrownBy(() -> failing.addReadDataSource("read3", rejected, 1))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("publish failed")
+                .satisfies(e -> assertThat(e.getSuppressed())
+                        .singleElement()
+                        .satisfies(suppressed -> assertThat(suppressed).hasMessage("rollback failed")));
+
+        verify(balancer).removeWeight("read3");
+        assertThat(failing.getReadDataSources()).doesNotContainKey("read3");
+        assertThat(failing.getReadDataSourceKeys()).doesNotContain("read3");
+        assertThat(failing.getResolvedDataSources()).doesNotContainKey("read3");
+    }
+
+    @Test
     @DisplayName("setReadDataSources applies the entries it validated even if the caller's map changes afterwards")
     void setReadDataSourcesAppliesTheValidatedEntries() {
         DataSource read3 = mock(DataSource.class);

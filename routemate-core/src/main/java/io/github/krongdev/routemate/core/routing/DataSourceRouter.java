@@ -125,9 +125,14 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
             refreshRouting();
         } catch (RuntimeException e) {
             // Undo the registration: the caller closes the pool when this method fails.
+            // Every step runs even if an earlier one fails; the first exception is the one that is thrown.
             this.readDataSources.remove(key);
             this.readDataSourceKeys.remove(key);
-            refreshRouting();
+            try {
+                refreshRouting();
+            } catch (RuntimeException suppressed) {
+                e.addSuppressed(suppressed);
+            }
             if (loadBalancer != null) {
                 try {
                     loadBalancer.removeWeight(key);
