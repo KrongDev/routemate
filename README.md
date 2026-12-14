@@ -61,6 +61,14 @@ dependencies {
 }
 ```
 
+> **Version note:** The configuration validation and the disabled-by-default HTTP endpoints described in this README
+> apply to the release after 1.0.1. In 1.0.1, the HTTP management endpoints are registered by default in web
+> applications, and `routemate.management.enabled: false` removes them together with the `DataSourceManager` bean.
+> In 1.0.1 that setting does not help if your application's component scan covers the
+> `io.github.krongdev.routemate.management` package: the scan registers the controller anyway, so the application
+> either fails to start because no `DataSourceManager` bean exists, or keeps the endpoints if it defines its own
+> `DataSourceManager` bean.
+
 ### Configuration
 
 Configure your data sources in `application.yml`:
@@ -123,6 +131,12 @@ routemate:
 
 > If `pool` is not specified, Routemate falls back to Spring Boot's default HikariCP settings.
 
+> **Logging:** HikariCP writes its own log lines for the pools Routemate creates. With HikariCP 5.1.0, the first
+> connection of each pool is logged at INFO as `HikariPool-1 - Added connection <connection>`, and some drivers
+> include the JDBC URL and the user name in that text (H2 does). If that is a concern, raise the `com.zaxxer.hikari`
+> logger to WARN, for example with `logging.level.com.zaxxer.hikari: WARN`. HikariCP's own warnings and errors can
+> still contain driver error messages.
+
 ### Usage
 
 Simply use Spring's standard `@Transactional` annotation. Routemate handles the rest.
@@ -164,8 +178,14 @@ Routemate can also expose `DataSourceManager` over HTTP:
 * `POST /routemate/api/datasources` with a JSON body (`key`, `url`, `username`, `password`, `weight`)
 * `DELETE /routemate/api/datasources/{key}`
 
-These endpoints are **off by default**. They are registered only in a web application, only while
-`routemate.management.enabled` is not `false`, and only when you turn them on:
+These endpoints are **off by default**. They are registered only when all of the following hold, whether the
+controller comes from the auto-configuration or from your application's component scan:
+
+* `routemate.management.http.enabled` is `true`
+* `routemate.enabled` and `routemate.management.enabled` are unset or `true`
+* the application is a web application
+
+To turn them on:
 
 ```yaml
 routemate:

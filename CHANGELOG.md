@@ -19,12 +19,13 @@ All notable changes to this project are documented in this file.
 - `LoadBalancer` has two new default methods, `setWeight(String, int)` and `removeWeight(String)`. `DataSourceRouter` calls them when a replica is added or removed at runtime. `updateWeights(Map)` keeps replacing the whole configuration. A custom `LoadBalancer` keeps receiving `updateWeights(Map.of(key, weight))` on add unless it overrides `setWeight`.
 - An unknown `routemate.routing.load-balance-strategy` now fails startup instead of silently falling back to round-robin. Supported values: `round-robin`, `random`, `weighted-round-robin`.
 - A read replica configured without `url` now fails startup with a message naming the replica, instead of failing on its first connection.
+- `WeightedRoundRobinLoadBalancer` gives a healthy replica without a configured weight the weight 1. Before, such a replica received no reads while any replica with a configured weight was healthy: with the weights `A=2` and the healthy replicas `A` and `D`, every read went to `A`; now `D` receives a third of them. The starter sets a weight for every replica, so applications that configure replicas through the starter are not affected. If you call `updateWeights(Map)` with only some of the replicas, pass a weight for every replica, so that no replica's share depends on the default weight.
 
 ### Fixed
 
 - Adding a read replica at runtime no longer discards the weights of the existing replicas. Before, every read went to the newly added replica under the weighted round-robin strategy.
 - Weighted round-robin now distributes reads by the weights of the healthy replicas only. Before, when a replica was unhealthy its share went to the next replica in the list instead of being split by weight.
-- A health check that throws an unchecked exception for one replica no longer stops health checking for every replica. The replica is marked unhealthy and the next check runs as scheduled.
+- A health check that throws a `RuntimeException` for one replica no longer stops health checking for every replica. The replica is marked unhealthy and the next check runs as scheduled.
 - A removed replica is taken out of routing before its pool is closed.
 - `DataSourceRouter` closes a removed replica exactly once, also when a custom `LoadBalancer.removeWeight` throws, and `DataSourceManager` no longer closes it a second time. Before, a replica that is `AutoCloseable` but not `Closeable` stayed open when `removeWeight` threw. A failure to close is logged with the replica key and the exception type only.
 - A replica added at runtime is registered for routing only after its weight is set, so no read reaches it before its weight applies and a rejected weight publishes nothing. An unhealthy mark left for the same key by an earlier registration no longer excludes the re-added replica.
