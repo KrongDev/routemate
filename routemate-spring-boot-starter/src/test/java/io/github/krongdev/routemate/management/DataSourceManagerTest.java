@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.withSettings;
 
@@ -33,6 +34,10 @@ class DataSourceManagerTest {
     private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
     private Level previousLevel;
 
+    private final Logger routerLogger = (Logger) LoggerFactory.getLogger(DataSourceRouter.class);
+    private final ListAppender<ILoggingEvent> routerAppender = new ListAppender<>();
+    private Level previousRouterLevel;
+
     private DataSourceRouter router;
     private DataSourceManager manager;
 
@@ -42,6 +47,11 @@ class DataSourceManagerTest {
         managerLogger.setLevel(Level.DEBUG);
         appender.start();
         managerLogger.addAppender(appender);
+
+        previousRouterLevel = routerLogger.getLevel();
+        routerLogger.setLevel(Level.DEBUG);
+        routerAppender.start();
+        routerLogger.addAppender(routerAppender);
 
         router = new DataSourceRouter(
                 new DriverManagerDataSource("jdbc:h2:mem:routemate-manager-write"), new RoundRobinLoadBalancer());
@@ -57,6 +67,8 @@ class DataSourceManagerTest {
     void tearDown() {
         managerLogger.detachAppender(appender);
         managerLogger.setLevel(previousLevel);
+        routerLogger.detachAppender(routerAppender);
+        routerLogger.setLevel(previousRouterLevel);
     }
 
     @Test
@@ -92,28 +104,48 @@ class DataSourceManagerTest {
     @Test
     @DisplayName("Failing to close a removed replica logs its key and the exception type only")
     void closeFailureLogsKeyAndExceptionTypeOnly() throws Exception {
-        // AutoCloseable but not Closeable: the router leaves it open and DataSourceManager closes it
+        // AutoCloseable but not Closeable: the router closes every AutoCloseable replica it removes
         DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
         assertThat(replica).isNotInstanceOf(Closeable.class);
         doThrow(new SQLException("close failed for " + MARKER)).when((AutoCloseable) replica).close();
-        router.addReadDataSource("closing", replica, 1);
+        router.addReadDataSource("replica-x", replica, 1);
 
-        manager.removeReadDataSource("closing");
+        manager.removeReadDataSource("replica-x");
 
-        verify((AutoCloseable) replica).close();
+        verify((AutoCloseable) replica, times(1)).close();
         assertThat(router.getReadDataSourceKeys()).isEmpty();
-        assertThat(appender.list)
+        assertThat(routerAppender.list)
                 .filteredOn(event -> event.getLevel() == Level.WARN
                         && event.getFormattedMessage().startsWith("Error closing DataSource"))
                 .singleElement()
                 .satisfies(event -> assertThat(event.getFormattedMessage())
-                        .contains("closing")
+                        .contains("[replica-x]")
                         .contains(SQLException.class.getName()));
         assertNoEventCarriesMarkerOrThrowable();
     }
 
+    @Test
+    @DisplayName("A key of Unicode whitespace is rejected before a pool is opened")
+    void unicodeWhitespaceKeyIsRejectedBeforeOpeningPool() {
+        String emSpace = "\u2003";
+
+        assertThatThrownBy(() -> manager.addReadDataSource(emSpace, "jdbc:h2:mem:" + MARKER + "-blank", "sa", "", 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("key must not be empty");
+        assertThatThrownBy(() -> manager.removeReadDataSource(emSpace))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("key must not be empty");
+
+        assertThat(router.getReadDataSourceKeys()).isEmpty();
+        assertThat(appender.list).isEmpty();
+    }
+
     private void assertNoEventCarriesMarkerOrThrowable() {
         assertThat(appender.list).allSatisfy(event -> {
+            assertThat(event.getFormattedMessage()).doesNotContain(MARKER);
+            assertThat(event.getThrowableProxy()).isNull();
+        });
+        assertThat(routerAppender.list).allSatisfy(event -> {
             assertThat(event.getFormattedMessage()).doesNotContain(MARKER);
             assertThat(event.getThrowableProxy()).isNull();
         });

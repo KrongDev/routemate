@@ -1,5 +1,9 @@
 package io.github.krongdev.routemate.core.routing;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.krongdev.routemate.core.balancer.LoadBalancer;
 import io.github.krongdev.routemate.core.balancer.RoundRobinLoadBalancer;
 import io.github.krongdev.routemate.core.balancer.WeightedRoundRobinLoadBalancer;
@@ -7,14 +11,18 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import javax.sql.DataSource;
 import java.io.Closeable;
+import java.io.IOException;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -37,6 +45,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.withSettings;
 
 class DataSourceRouterTest {
+
+    private static final String MARKER = "routemate-marker";
 
     private DataSourceRouter router;
     private DataSource writeDataSource;
@@ -336,6 +346,190 @@ class DataSourceRouterTest {
         Map<Object, DataSource> expectedTargets = new HashMap<>(expected);
         expectedTargets.put(RoutingContext.WRITE, writeDataSource);
         assertThat(router.getResolvedDataSources()).isEqualTo(expectedTargets);
+    }
+
+    @Test
+    @DisplayName("addReadDataSource sets the weight before the replica becomes routable")
+    void addReadDataSourceSetsWeightBeforeReplicaIsRoutable() {
+        LoadBalancer balancer = mock(LoadBalancer.class);
+        List<String> stateWhenWeightSet = new ArrayList<>();
+        doAnswer(invocation -> {
+            stateWhenWeightSet.add("resolved=" + router.getResolvedDataSources().containsKey("read3")
+                    + ", listed=" + router.getReadDataSourceKeys().contains("read3"));
+            return null;
+        }).when(balancer).setWeight("read3", 2);
+        router.setLoadBalancer(balancer);
+        DataSource replica = mock(DataSource.class);
+
+        router.addReadDataSource("read3", replica, 2);
+
+        assertThat(stateWhenWeightSet).containsExactly("resolved=false, listed=false");
+        assertThat(router.getResolvedDataSources().get("read3")).isSameAs(replica);
+    }
+
+    @Test
+    @DisplayName("addReadDataSource clears an unhealthy mark left for the same key")
+    void addReadDataSourceClearsStaleUnhealthyMark() {
+        DataSourceRouter fresh = new DataSourceRouter(writeDataSource, new RoundRobinLoadBalancer());
+        fresh.markUnhealthy("r1");
+
+        fresh.addReadDataSource("r1", mock(DataSource.class), 1);
+
+        RoutingContext.set(RoutingContext.READ);
+        assertThat(fresh.determineCurrentLookupKey()).isEqualTo("r1");
+    }
+
+    @Test
+    @DisplayName("addReadDataSource undoes the registration and the weight when publishing the replica fails")
+    void addReadDataSourceRollsBackWhenPublishingFails() {
+        DataSource rejected = mock(DataSource.class);
+        LoadBalancer balancer = mock(LoadBalancer.class);
+        doThrow(new IllegalStateException("removeWeight failed")).when(balancer).removeWeight("read3");
+        DataSourceRouter failing = new DataSourceRouter(writeDataSource, balancer) {
+            @Override
+            protected DataSource resolveSpecifiedDataSource(Object dataSource) {
+                if (dataSource == rejected) {
+                    // A health check marks the key while the replica is being published
+                    markUnhealthy("read3");
+                    throw new IllegalStateException("cannot resolve");
+                }
+                return super.resolveSpecifiedDataSource(dataSource);
+            }
+        };
+        DataSource read1 = mock(DataSource.class);
+        failing.addReadDataSource("read1", read1, 1);
+
+        assertThatThrownBy(() -> failing.addReadDataSource("read3", rejected, 1))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("cannot resolve")
+                .satisfies(e -> assertThat(e.getSuppressed())
+                        .singleElement()
+                        .satisfies(suppressed -> assertThat(suppressed).hasMessage("removeWeight failed")));
+
+        verify(balancer).setWeight("read3", 1);
+        verify(balancer).removeWeight("read3");
+        assertThat(failing.getReadDataSources()).isEqualTo(Map.of("read1", read1));
+        assertThat(failing.getReadDataSourceKeys()).containsExactly("read1");
+        assertThat(failing.getResolvedDataSources())
+                .isEqualTo(Map.of(RoutingContext.WRITE, writeDataSource, "read1", read1));
+    }
+
+    @Test
+    @DisplayName("setReadDataSources applies the entries it validated even if the caller's map changes afterwards")
+    void setReadDataSourcesAppliesTheValidatedEntries() {
+        DataSource read3 = mock(DataSource.class);
+        DataSource read4 = mock(DataSource.class);
+        Map<String, DataSource> firstCall = new LinkedHashMap<>();
+        firstCall.put("read3", read3);
+        firstCall.put("read4", read4);
+        Map<String, DataSource> laterCalls = new LinkedHashMap<>(firstCall);
+        laterCalls.put("read5", null);
+
+        router.setReadDataSources(new ChangingMap(firstCall, laterCalls));
+
+        assertThat(router.getReadDataSources()).isEqualTo(firstCall);
+        assertThat(router.getReadDataSourceKeys()).containsExactly("read3", "read4");
+        assertThat(router.getResolvedDataSources())
+                .isEqualTo(Map.of(RoutingContext.WRITE, writeDataSource, "read3", read3, "read4", read4));
+    }
+
+    @Test
+    @DisplayName("removeReadDataSource closes an AutoCloseable replica once even when removeWeight throws")
+    void removeReadDataSourceClosesAutoCloseableOnceWhenRemoveWeightThrows() throws Exception {
+        LoadBalancer balancer = mock(LoadBalancer.class);
+        doThrow(new IllegalStateException("removeWeight failed")).when(balancer).removeWeight("read3");
+        router.setLoadBalancer(balancer);
+        DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        assertThat(replica).isNotInstanceOf(Closeable.class);
+        router.addReadDataSource("read3", replica, 1);
+
+        assertThatThrownBy(() -> router.removeReadDataSource("read3"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("removeWeight failed");
+
+        verify((AutoCloseable) replica, times(1)).close();
+        assertInitialReplicasUnchanged();
+    }
+
+    @Test
+    @DisplayName("A failure to close a removed replica is logged with the key and the exception type only")
+    void closeFailureIsLoggedWithKeyAndExceptionTypeOnly() throws Exception {
+        DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(Closeable.class));
+        doThrow(new IOException("close failed for jdbc:h2:mem:" + MARKER)).when((Closeable) replica).close();
+        router.addReadDataSource("replica-x", replica, 1);
+
+        List<ILoggingEvent> events = captureRouterLog(() -> router.removeReadDataSource("replica-x"));
+
+        verify((Closeable) replica, times(1)).close();
+        assertThat(events)
+                .filteredOn(event -> event.getLevel() == Level.WARN)
+                .singleElement()
+                .satisfies(event -> assertThat(event.getFormattedMessage())
+                        .contains("[replica-x]")
+                        .contains(IOException.class.getName()));
+        assertThat(events).allSatisfy(event -> {
+            assertThat(event.getFormattedMessage()).doesNotContain(MARKER);
+            assertThat(event.getThrowableProxy()).isNull();
+        });
+    }
+
+    @Test
+    @DisplayName("A key of Unicode whitespace is rejected by addReadDataSource and setReadDataSources")
+    void unicodeWhitespaceKeyIsRejected() {
+        String emSpace = "\u2003";
+
+        assertThatThrownBy(() -> router.addReadDataSource(emSpace, mock(DataSource.class), 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Read DataSource key must not be blank: [" + emSpace + "]");
+        assertThatThrownBy(() -> router.setReadDataSources(Map.of(emSpace, mock(DataSource.class))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Read DataSource key must not be blank: [" + emSpace + "]");
+
+        assertInitialReplicasUnchanged();
+    }
+
+    private static List<ILoggingEvent> captureRouterLog(Runnable action) {
+        Logger logger = (Logger) LoggerFactory.getLogger(DataSourceRouter.class);
+        Level previousLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.setLevel(Level.WARN);
+        logger.addAppender(appender);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(previousLevel);
+        }
+        return appender.list;
+    }
+
+    /**
+     * A map whose entries change after the first call to {@link #entrySet()}, like a map another thread
+     * modifies while the router reads it.
+     */
+    private static final class ChangingMap extends AbstractMap<String, DataSource> {
+
+        private final Map<String, DataSource> firstCall;
+        private final Map<String, DataSource> laterCalls;
+        private int entrySetCalls;
+
+        ChangingMap(Map<String, DataSource> firstCall, Map<String, DataSource> laterCalls) {
+            this.firstCall = firstCall;
+            this.laterCalls = laterCalls;
+        }
+
+        @Override
+        public Set<Entry<String, DataSource>> entrySet() {
+            entrySetCalls++;
+            return entrySetCalls == 1 ? firstCall.entrySet() : laterCalls.entrySet();
+        }
+
+        @Override
+        public int size() {
+            // Answered without entrySet(), so that only reading the entries counts as a call
+            return firstCall.size();
+        }
     }
 
     private DataSourceRouter weightedRouterWithS1AndS2() {

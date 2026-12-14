@@ -29,7 +29,7 @@ public class DataSourceManager {
     }
 
     public void addReadDataSource(String key, String url, String username, String password, int weight) {
-        if (key == null || key.trim().isEmpty())
+        if (key == null || key.isBlank())
             throw new IllegalArgumentException("key must not be empty");
         if (url == null || url.trim().isEmpty())
             throw new IllegalArgumentException("url must not be empty");
@@ -74,7 +74,7 @@ public class DataSourceManager {
     }
 
     public void removeReadDataSource(String key) {
-        if (key == null || key.trim().isEmpty())
+        if (key == null || key.isBlank())
             throw new IllegalArgumentException("key must not be empty");
 
         log.warn("Removing Read DataSource: key=[{}]", key);
@@ -91,22 +91,7 @@ public class DataSourceManager {
             throw new IllegalArgumentException("Cannot remove WRITE DataSource");
         }
 
+        // The router closes the removed DataSource
         router.removeReadDataSource(key);
-
-        if (ds instanceof HikariDataSource) {
-            log.info("Closing HikariDataSource for key={}", key);
-            ((HikariDataSource) ds).close();
-        } else {
-            // Try to close if it implements AutoCloseable (though DataSource interface
-            // doesn't extend it)
-            if (ds instanceof AutoCloseable) {
-                try {
-                    ((AutoCloseable) ds).close();
-                } catch (Exception e) {
-                    // The exception type only: its message can carry the JDBC URL or credentials
-                    log.warn("Error closing DataSource [{}]: {}", key, e.getClass().getName());
-                }
-            }
-        }
     }
 }

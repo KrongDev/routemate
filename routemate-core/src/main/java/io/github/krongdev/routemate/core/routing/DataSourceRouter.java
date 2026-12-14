@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -68,15 +69,15 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
     }
 
     public synchronized void setReadDataSources(Map<String, DataSource> readDataSources) {
-        if (readDataSources != null) {
-            readDataSources.forEach(DataSourceRouter::validateReadDataSource);
-        }
+        // Read the caller's map once, so the entries that are validated are the entries that are applied
+        Map<String, DataSource> replicas = readDataSources != null
+                ? new LinkedHashMap<>(readDataSources)
+                : new LinkedHashMap<>();
+        replicas.forEach(DataSourceRouter::validateReadDataSource);
         this.readDataSources.clear();
         this.readDataSourceKeys.clear();
-        if (readDataSources != null) {
-            this.readDataSources.putAll(readDataSources);
-            this.readDataSourceKeys.addAll(readDataSources.keySet());
-        }
+        this.readDataSources.putAll(replicas);
+        this.readDataSourceKeys.addAll(replicas.keySet());
         refreshRouting();
     }
 
@@ -109,21 +110,33 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
             throw new IllegalStateException("Read DataSource key [" + key + "] is already registered");
         }
         log.info("Adding Read DataSource [{}] with weight [{}]", key, weight);
-        this.readDataSources.put(key, dataSource);
-        this.readDataSourceKeys.add(key);
-        refreshRouting();
+        // A health verdict left for this key by an earlier registration must not exclude the new DataSource
+        this.unhealthyKeys.remove(key);
 
-        // Notify LoadBalancer about the weight of the new key only
+        // Set the weight of the new key only, before reads can be routed to it.
+        // If the LoadBalancer rejects it, nothing has been published yet.
         if (loadBalancer != null) {
-            try {
-                loadBalancer.setWeight(key, weight);
-            } catch (RuntimeException e) {
-                // Undo the registration: the caller closes the pool when this method fails.
-                this.readDataSources.remove(key);
-                this.readDataSourceKeys.remove(key);
-                refreshRouting();
-                throw e;
+            loadBalancer.setWeight(key, weight);
+        }
+
+        try {
+            this.readDataSources.put(key, dataSource);
+            this.readDataSourceKeys.add(key);
+            refreshRouting();
+        } catch (RuntimeException e) {
+            // Undo the registration: the caller closes the pool when this method fails.
+            this.readDataSources.remove(key);
+            this.readDataSourceKeys.remove(key);
+            refreshRouting();
+            if (loadBalancer != null) {
+                try {
+                    loadBalancer.removeWeight(key);
+                } catch (RuntimeException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
             }
+            this.unhealthyKeys.remove(key);
+            throw e;
         }
     }
 
@@ -143,21 +156,24 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
                 loadBalancer.removeWeight(key);
             }
         } finally {
-            // Close if managed
-            if (ds instanceof com.zaxxer.hikari.HikariDataSource) {
-                ((com.zaxxer.hikari.HikariDataSource) ds).close();
-            } else if (ds instanceof java.io.Closeable) {
+            // The router owns closing a removed replica: once, whether or not removeWeight threw.
+            // AutoCloseable covers HikariDataSource and java.io.Closeable.
+            if (ds instanceof AutoCloseable closeable) {
                 try {
-                    ((java.io.Closeable) ds).close();
-                } catch (java.io.IOException e) {
-                    log.warn("Error closing DataSource [{}]", key, e);
+                    closeable.close();
+                } catch (Exception e) {
+                    if (e instanceof InterruptedException) {
+                        Thread.currentThread().interrupt();
+                    }
+                    // The exception type only: its message can carry the JDBC URL or credentials
+                    log.warn("Error closing DataSource [{}]: {}", key, e.getClass().getName());
                 }
             }
         }
     }
 
     private static void validateReadDataSource(String key, DataSource dataSource) {
-        if (key == null || key.trim().isEmpty()) {
+        if (key == null || key.isBlank()) {
             throw new IllegalArgumentException("Read DataSource key must not be blank: [" + key + "]");
         }
         if (RoutingContext.WRITE.equals(key)) {

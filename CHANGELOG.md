@@ -25,6 +25,8 @@ All notable changes to this project are documented in this file.
 - Weighted round-robin now distributes reads by the weights of the healthy replicas only. Before, when a replica was unhealthy its share went to the next replica in the list instead of being split by weight.
 - A health check that throws an unchecked exception for one replica no longer stops health checking for every replica. The replica is marked unhealthy and the next check runs as scheduled.
 - A removed replica is taken out of routing before its pool is closed.
+- `DataSourceRouter` closes a removed replica exactly once, also when a custom `LoadBalancer.removeWeight` throws, and `DataSourceManager` no longer closes it a second time. Before, a replica that is `AutoCloseable` but not `Closeable` stayed open when `removeWeight` threw. A failure to close is logged with the replica key and the exception type only.
+- A replica added at runtime is registered for routing only after its weight is set, so no read reaches it before its weight applies and a rejected weight publishes nothing. An unhealthy mark left for the same key by an earlier registration no longer excludes the re-added replica.
 - A read replica configured without `driver-class-name` no longer fails startup with a `NullPointerException`; the driver is resolved from the JDBC URL.
 - `DELETE /routemate/api/datasources/{key}` now resolves its path variable. It failed before because the starter is not compiled with `-parameters`.
 
