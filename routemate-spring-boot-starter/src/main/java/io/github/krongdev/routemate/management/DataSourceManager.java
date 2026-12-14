@@ -39,9 +39,8 @@ public class DataSourceManager {
             throw new IllegalStateException("DataSource key already exists: " + key);
         }
 
-        log.info("Request to add DataSource key=[{}]", key); // Keep INFO for request receipt, WARN for actual change?
-                                                             // User asked for WARN.
-        log.warn("Adding new Read DataSource: key=[{}], url=[{}]", key, url);
+        log.info("Request to add DataSource key=[{}]", key);
+        log.warn("Adding new Read DataSource: key=[{}]", key);
 
         HikariDataSource ds = new HikariDataSource();
         ds.setJdbcUrl(url);
@@ -59,7 +58,8 @@ public class DataSourceManager {
         try (Connection conn = ds.getConnection()) {
             log.info("DataSource [{}] connection test successful.", key);
         } catch (SQLException e) {
-            log.error("Failed to validate new DataSource key={} url={} : {}", key, url, e.getMessage());
+            // The JDBC URL and the driver message can carry credentials; the caller gets them through the cause
+            log.error("Failed to validate new DataSource key={}", key);
             ds.close();
             throw new RuntimeException("Failed to connect to new DataSource", e);
         }
@@ -67,7 +67,7 @@ public class DataSourceManager {
         try {
             router.addReadDataSource(key, ds, weight);
         } catch (Exception e) {
-            log.error("Failed to register DataSource with Router key={}", key, e);
+            log.error("Failed to register DataSource with Router key={}", key);
             ds.close(); // Safety close
             throw e;
         }
@@ -103,7 +103,7 @@ public class DataSourceManager {
                 try {
                     ((AutoCloseable) ds).close();
                 } catch (Exception e) {
-                    log.warn("Error closing DataSource [{}]", key, e);
+                    log.warn("Error closing DataSource [{}]", key);
                 }
             }
         }
