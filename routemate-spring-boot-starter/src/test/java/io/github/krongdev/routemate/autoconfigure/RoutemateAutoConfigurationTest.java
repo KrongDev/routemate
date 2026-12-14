@@ -1,10 +1,17 @@
 package io.github.krongdev.routemate.autoconfigure;
 
+import com.zaxxer.hikari.HikariDataSource;
+import io.github.krongdev.routemate.core.balancer.LoadBalancer;
+import io.github.krongdev.routemate.core.balancer.RandomLoadBalancer;
+import io.github.krongdev.routemate.core.balancer.RoundRobinLoadBalancer;
+import io.github.krongdev.routemate.core.balancer.WeightedRoundRobinLoadBalancer;
 import io.github.krongdev.routemate.core.routing.DataSourceRouter;
 import io.github.krongdev.routemate.management.DataSourceManagementController;
 import io.github.krongdev.routemate.management.DataSourceManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.http.HttpMessageConvertersAutoConfiguration;
 import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration;
@@ -18,6 +25,9 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
+
+import javax.sql.DataSource;
+import java.sql.Connection;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -171,6 +181,122 @@ class RoutemateAutoConfigurationTest {
                 });
     }
 
+    @Test
+    @DisplayName("Unknown load-balance strategy fails startup and names the supported values")
+    void unknownLoadBalanceStrategyFailsStartup() {
+        contextRunner
+                .withPropertyValues("routemate.routing.load-balance-strategy=weighted-roundrobin")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .rootCause()
+                            .isInstanceOf(IllegalArgumentException.class)
+                            .hasMessageContaining("weighted-roundrobin")
+                            .hasMessageContaining("round-robin")
+                            .hasMessageContaining("random")
+                            .hasMessageContaining("weighted-round-robin");
+                });
+    }
+
+    @Test
+    @DisplayName("Empty load-balance strategy fails startup")
+    void emptyLoadBalanceStrategyFailsStartup() {
+        contextRunner
+                .withPropertyValues("routemate.routing.load-balance-strategy=")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .rootCause()
+                            .isInstanceOf(IllegalArgumentException.class)
+                            .hasMessageContaining("weighted-round-robin");
+                });
+    }
+
+    @Test
+    @DisplayName("Load-balance strategy is matched case-insensitively")
+    void loadBalanceStrategyIsCaseInsensitive() {
+        contextRunner
+                .withPropertyValues("routemate.routing.load-balance-strategy=WEIGHTED-ROUND-ROBIN")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).getBean(LoadBalancer.class)
+                            .isExactlyInstanceOf(WeightedRoundRobinLoadBalancer.class);
+                });
+    }
+
+    @Test
+    @DisplayName("Round-robin is the default load-balance strategy")
+    void defaultLoadBalanceStrategyIsRoundRobin() {
+        contextRunner.run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context).getBean(LoadBalancer.class)
+                    .isExactlyInstanceOf(RoundRobinLoadBalancer.class);
+        });
+    }
+
+    @Test
+    @DisplayName("A user-defined LoadBalancer bean is used without reading the strategy property")
+    void userDefinedLoadBalancerIgnoresStrategyProperty() {
+        contextRunner
+                .withUserConfiguration(UserLoadBalancerConfiguration.class)
+                .withPropertyValues("routemate.routing.load-balance-strategy=weighted-roundrobin")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).getBean(LoadBalancer.class)
+                            .isSameAs(context.getBean(UserLoadBalancerConfiguration.class).loadBalancer);
+                });
+    }
+
+    @Test
+    @DisplayName("Read replica without driver-class-name resolves the driver from its URL")
+    void replicaWithoutDriverClassNameResolvesDriverFromUrl() {
+        contextRunner
+                .withPropertyValues("routemate.reads.r1.url=jdbc:h2:mem:routemate-no-driver-r1")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    DataSource replica = context.getBean(DataSourceRouter.class).getDataSource("r1");
+                    assertThat(replica).isInstanceOf(HikariDataSource.class);
+                    try (Connection connection = replica.getConnection()) {
+                        assertThat(connection.isValid(1)).isTrue();
+                    } finally {
+                        ((HikariDataSource) replica).close();
+                    }
+                });
+    }
+
+    @Test
+    @DisplayName("Read replica without url fails startup and names the replica")
+    void replicaWithoutUrlFailsStartup() {
+        contextRunner
+                .withPropertyValues("routemate.reads.r1.username=sa")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .rootCause()
+                            .isInstanceOf(IllegalArgumentException.class)
+                            .hasMessageContaining("r1")
+                            .hasMessageContaining("url");
+                });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "routemate.reads[WRITE].url=jdbc:h2:mem:routemate-write-key",
+            "routemate.reads.WRITE.url=jdbc:h2:mem:routemate-write-key"
+    })
+    @DisplayName("Read replica named WRITE fails startup")
+    void replicaNamedWriteFailsStartup(String property) {
+        contextRunner
+                .withPropertyValues(property)
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .rootCause()
+                            .isInstanceOf(IllegalArgumentException.class)
+                            .hasMessageContaining("WRITE");
+                });
+    }
+
     private static MockMvc mockMvc(WebApplicationContext context) {
         return MockMvcBuilders.webAppContextSetup(context).build();
     }
@@ -185,6 +311,17 @@ class RoutemateAutoConfigurationTest {
         @Bean
         DataSourceManager userDataSourceManager(DataSourceRouter router) {
             return new DataSourceManager(router, null);
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class UserLoadBalancerConfiguration {
+
+        final LoadBalancer loadBalancer = new RandomLoadBalancer();
+
+        @Bean
+        LoadBalancer userLoadBalancer() {
+            return loadBalancer;
         }
     }
 

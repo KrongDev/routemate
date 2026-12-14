@@ -44,6 +44,10 @@ public class RoutemateAutoConfiguration {
     public LoadBalancer loadBalancer(DataSourceConfigurationProperties properties) {
         String strategy = properties.getRouting().getLoadBalanceStrategy();
 
+        if ("round-robin".equalsIgnoreCase(strategy)) {
+            return new RoundRobinLoadBalancer();
+        }
+
         if ("random".equalsIgnoreCase(strategy)) {
             return new RandomLoadBalancer();
         }
@@ -56,7 +60,8 @@ public class RoutemateAutoConfiguration {
             return new WeightedRoundRobinLoadBalancer(weights);
         }
 
-        return new RoundRobinLoadBalancer();
+        throw new IllegalArgumentException("Unknown routemate.routing.load-balance-strategy [" + strategy
+                + "]. Supported values: round-robin, random, weighted-round-robin");
     }
 
     @Bean
@@ -79,11 +84,19 @@ public class RoutemateAutoConfiguration {
 
         // Create Read DataSources from properties
         properties.getReads().forEach((key, props) -> {
+            if (props.getUrl() == null || props.getUrl().isBlank()) {
+                throw new IllegalArgumentException(
+                        "Read replica [" + key + "] has no url: set routemate.reads." + key + ".url");
+            }
+
             HikariDataSource ds = new HikariDataSource();
             ds.setJdbcUrl(props.getUrl());
             ds.setUsername(props.getUsername());
             ds.setPassword(props.getPassword());
-            ds.setDriverClassName(props.getDriverClassName());
+            // Without a driver class name, HikariCP resolves the driver from the JDBC URL
+            if (props.getDriverClassName() != null && !props.getDriverClassName().isBlank()) {
+                ds.setDriverClassName(props.getDriverClassName());
+            }
 
             // Pool Optimization
             if (props.getPool() != null) {

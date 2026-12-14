@@ -14,6 +14,8 @@ All notable changes to this project are documented in this file.
 
 - `DataSourceRouter` rejects a read replica named `WRITE`, a blank name, a `null` DataSource, and a name that is already registered. `WRITE` is the key of the write DataSource, and a replica with that name used to replace it silently.
 - `LoadBalancer` has two new default methods, `setWeight(String, int)` and `removeWeight(String)`. `DataSourceRouter` calls them when a replica is added or removed at runtime. `updateWeights(Map)` keeps replacing the whole configuration. A custom `LoadBalancer` keeps receiving `updateWeights(Map.of(key, weight))` on add unless it overrides `setWeight`.
+- An unknown `routemate.routing.load-balance-strategy` now fails startup instead of silently falling back to round-robin. Supported values: `round-robin`, `random`, `weighted-round-robin`.
+- A read replica configured without `url` now fails startup with a message naming the replica, instead of failing on its first connection.
 
 ### Fixed
 
@@ -21,6 +23,7 @@ All notable changes to this project are documented in this file.
 - Weighted round-robin now distributes reads by the weights of the healthy replicas only. Before, when a replica was unhealthy its share went to the next replica in the list instead of being split by weight.
 - A health check that throws an unchecked exception for one replica no longer stops health checking for every replica. The replica is marked unhealthy and the next check runs as scheduled.
 - A removed replica is taken out of routing before its pool is closed.
+- A read replica configured without `driver-class-name` no longer fails startup with a `NullPointerException`; the driver is resolved from the JDBC URL.
 - `DELETE /routemate/api/datasources/{key}` now resolves its path variable. It failed before because the starter is not compiled with `-parameters`.
 
 ### Build
