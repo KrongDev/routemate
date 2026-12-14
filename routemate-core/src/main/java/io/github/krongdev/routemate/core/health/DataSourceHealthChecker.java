@@ -81,7 +81,7 @@ public class DataSourceHealthChecker implements SmartLifecycle {
 
     // ... checkHealth and isHealthy methods ...
 
-    private void checkHealth() {
+    void checkHealth() {
         Map<String, DataSource> dataSources = router.getReadDataSources();
 
         for (String key : router.getReadDataSourceKeys()) {
@@ -113,7 +113,9 @@ public class DataSourceHealthChecker implements SmartLifecycle {
                     timeoutSec = 1;
                 return conn.isValid(timeoutSec);
             }
-        } catch (SQLException e) {
+        } catch (SQLException | RuntimeException e) {
+            // A RuntimeException (e.g. a pool without a URL or driver) must not end the
+            // scheduled task: scheduleAtFixedRate never runs a task again after it throws.
             log.warn("Health check failed for [{}]: {}", key, e.getMessage());
             return false;
         }

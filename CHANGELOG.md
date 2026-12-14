@@ -15,6 +15,7 @@ All notable changes to this project are documented in this file.
 
 - Adding a read replica at runtime no longer discards the weights of the existing replicas. Before, every read went to the newly added replica under the weighted round-robin strategy.
 - Weighted round-robin now distributes reads by the weights of the healthy replicas only. Before, when a replica was unhealthy its share went to the next replica in the list instead of being split by weight.
+- A health check that throws an unchecked exception for one replica no longer stops health checking for every replica. The replica is marked unhealthy and the next check runs as scheduled.
 - A removed replica is taken out of routing before its pool is closed.
 
 ### Build
