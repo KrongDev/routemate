@@ -131,11 +131,14 @@ routemate:
 
 > If `pool` is not specified, Routemate falls back to Spring Boot's default HikariCP settings.
 
-> **Logging:** HikariCP writes its own log lines for the pools Routemate creates. With HikariCP 5.1.0, the first
-> connection of each pool is logged at INFO as `HikariPool-1 - Added connection <connection>`, and some drivers
-> include the JDBC URL and the user name in that text (H2 does). If that is a concern, raise the `com.zaxxer.hikari`
-> logger to WARN, for example with `logging.level.com.zaxxer.hikari: WARN`. HikariCP's own warnings and errors can
-> still contain driver error messages.
+> **Logging:** HikariCP writes its own log lines for the pools Routemate creates. For example, when a pool starts
+> with `minimumIdle` above 0, HikariCP 5.1.0 logs its first connection at INFO as
+> `HikariPool-1 - Added connection <connection>`. That is the default for the pools Routemate creates: read replicas,
+> including those added at runtime, default to `minimum-idle: 10` even when `pool` is omitted, and the write
+> DataSource keeps HikariCP's default, which equals its maximum pool size. Some drivers include the JDBC URL and the
+> user name in that text (H2 does). If that is a concern, raise the `com.zaxxer.hikari` logger to WARN, for example
+> with `logging.level.com.zaxxer.hikari: WARN`. HikariCP's own warnings and errors can still contain driver error
+> messages.
 
 ### Usage
 
@@ -198,5 +201,7 @@ routemate:
 > application's security configuration so that only administrators can call them.
 > Anyone who can call them can make the server connect to the JDBC URL in the request, and any host the server
 > can reach is a possible target. Restrict which hosts the server may connect to in your application or network as well.
+> Spring's own DEBUG logging (for example the `org.springframework.web` loggers) can record details of these requests,
+> including values from the request body such as the password, so keep it off where these endpoints are enabled.
 
 > The defaults in this section apply to versions **after** 1.0.1. In 1.0.1, the HTTP endpoints are registered by default.
