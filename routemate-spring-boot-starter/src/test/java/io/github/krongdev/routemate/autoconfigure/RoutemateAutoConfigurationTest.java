@@ -21,6 +21,7 @@ import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.FullyQualifiedAnnotationBeanNameGenerator;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -164,6 +165,27 @@ class RoutemateAutoConfigurationTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).hasSingleBean(DataSourceManagementController.class);
+                });
+    }
+
+    @Test
+    @DisplayName("Component scan with fully-qualified bean names and HTTP enabled registers exactly one working controller")
+    void scannedControllerWithFullyQualifiedBeanNamesIsRegisteredOnce() {
+        webContextRunner
+                .withUserConfiguration(FullyQualifiedManagementPackageScanConfiguration.class)
+                .withPropertyValues("routemate.management.http.enabled=true")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(DataSourceManagementController.class);
+
+                    mockMvc(context).perform(post(DATASOURCES_PATH)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(addRequestJson("r2", "jdbc:h2:mem:routemate-fqcn-r2")))
+                            .andExpect(status().isOk());
+                    assertThat(context.getBean(DataSourceRouter.class).getReadDataSourceKeys()).containsExactly("r2");
+
+                    // Close the pool the POST request opened
+                    context.getBean(DataSourceManager.class).removeReadDataSource("r2");
                 });
     }
 
@@ -328,5 +350,11 @@ class RoutemateAutoConfigurationTest {
     @Configuration(proxyBeanMethods = false)
     @ComponentScan(basePackageClasses = DataSourceManagementController.class)
     static class ManagementPackageScanConfiguration {
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ComponentScan(basePackageClasses = DataSourceManagementController.class,
+            nameGenerator = FullyQualifiedAnnotationBeanNameGenerator.class)
+    static class FullyQualifiedManagementPackageScanConfiguration {
     }
 }

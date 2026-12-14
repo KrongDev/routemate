@@ -161,6 +161,8 @@ public class RoutemateAutoConfiguration {
 
     @Bean
     @Conditional(ManagementHttpEndpointCondition.class)
+    // Backs off when the application's component scan registered the controller, whatever its bean name
+    @ConditionalOnMissingBean(DataSourceManagementController.class)
     public DataSourceManagementController dataSourceManagementController(
             DataSourceManager manager) {
         return new DataSourceManagementController(manager);

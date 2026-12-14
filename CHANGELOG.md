@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file.
 - The HTTP management endpoints (`POST /routemate/api/datasources`, `DELETE /routemate/api/datasources/{key}`) are no longer registered by default. They are unauthenticated and make the server connect to a JDBC URL taken from the request. Set `routemate.management.http.enabled=true` to register them, restrict them to administrators with your application's security configuration, and restrict which hosts the server may connect to. **This changes the default behaviour of 1.0.1.** The condition also applies when the application's component scan covers the `io.github.krongdev.routemate.management` package.
 - `DataSourceManager` no longer writes JDBC URLs or driver error messages in its own log messages, since both can carry credentials. The failure cause is still available on the exception it throws.
 - A failed health check logs the replica key, the exception type and, for a `SQLException`, its SQLState instead of the driver's error message. HikariCP and JDBC drivers can put the JDBC URL, the host or the user name into that message, and the check runs every 5 seconds by default.
+- A failed request to the HTTP management endpoints gets a fixed plain-text response and the controller logs only the exception type: 400 for an `IllegalArgumentException` (for example a blank key or the key `WRITE`), 409 for an `IllegalStateException` (a key that is already registered), and 500 for any other `RuntimeException`, including a request body that cannot be read. Before, the exception reached the servlet container, which logs it with its causes, and a driver message in a cause can carry the JDBC URL or the user name. `DataSourceManager` still throws the original exception and cause to programmatic callers.
 
 ### Changed
 
@@ -29,6 +30,7 @@ All notable changes to this project are documented in this file.
 - A replica added at runtime is registered for routing only after its weight is set, so no read reaches it before its weight applies and a rejected weight publishes nothing. An unhealthy mark left for the same key by an earlier registration no longer excludes the re-added replica.
 - A read replica configured without `driver-class-name` no longer fails startup with a `NullPointerException`; the driver is resolved from the JDBC URL.
 - `DELETE /routemate/api/datasources/{key}` now resolves its path variable. It failed before because the starter is not compiled with `-parameters`.
+- The auto-configured `DataSourceManagementController` backs off when the application's component scan already registered one. With a fully-qualified bean name generator (`FullyQualifiedAnnotationBeanNameGenerator`), both were registered under different names and startup failed with `Ambiguous mapping`.
 
 ### Build
 
