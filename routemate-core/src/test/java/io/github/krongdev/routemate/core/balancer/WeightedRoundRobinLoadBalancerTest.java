@@ -159,6 +159,20 @@ class WeightedRoundRobinLoadBalancerTest {
     }
 
     @Test
+    @DisplayName("Should select without error when the total weight is exactly 2^32")
+    void selectsWhenTotalWeightIsTwoToThe32() {
+        // An int sum of these weights wraps to 0
+        WeightedRoundRobinLoadBalancer lb = new WeightedRoundRobinLoadBalancer(
+                Map.of("A", Integer.MAX_VALUE, "B", Integer.MAX_VALUE, "C", 2));
+        List<String> keys = List.of("A", "B", "C");
+
+        for (int i = 0; i < 10; i++) {
+            String selected = assertDoesNotThrow(() -> lb.select(keys));
+            assertTrue(keys.contains(selected), "selected " + selected);
+        }
+    }
+
+    @Test
     @DisplayName("Should reject a weight map with a null key or value and keep the previous weights")
     void rejectsNullEntriesAndKeepsPreviousWeights() {
         WeightedRoundRobinLoadBalancer lb = new WeightedRoundRobinLoadBalancer(Map.of("A", 3, "B", 1));

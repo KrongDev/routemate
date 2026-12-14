@@ -151,7 +151,7 @@ class DataSourceRouterTest {
         for (String key : new String[] { null, "", "   " }) {
             assertThatThrownBy(() -> router.addReadDataSource(key, mock(DataSource.class), 1))
                     .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining(String.valueOf(key));
+                    .hasMessage("Read DataSource key must not be blank: [" + key + "]");
         }
 
         assertInitialReplicasUnchanged();

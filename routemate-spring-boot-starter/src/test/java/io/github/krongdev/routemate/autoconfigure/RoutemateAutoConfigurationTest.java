@@ -204,6 +204,20 @@ class RoutemateAutoConfigurationTest {
     }
 
     @Test
+    @DisplayName("Component scan of the management package skips the controller when Routemate is disabled")
+    void scannedControllerIsSkippedWhenRoutemateDisabled() {
+        webContextRunner
+                .withUserConfiguration(ManagementPackageScanConfiguration.class)
+                .withPropertyValues(
+                        "routemate.management.http.enabled=true",
+                        "routemate.enabled=false")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).doesNotHaveBean(DataSourceManagementController.class);
+                });
+    }
+
+    @Test
     @DisplayName("Unknown load-balance strategy fails startup and names the supported values")
     void unknownLoadBalanceStrategyFailsStartup() {
         contextRunner
@@ -213,10 +227,8 @@ class RoutemateAutoConfigurationTest {
                     assertThat(context.getStartupFailure())
                             .rootCause()
                             .isInstanceOf(IllegalArgumentException.class)
-                            .hasMessageContaining("weighted-roundrobin")
-                            .hasMessageContaining("round-robin")
-                            .hasMessageContaining("random")
-                            .hasMessageContaining("weighted-round-robin");
+                            .hasMessage("Unknown routemate.routing.load-balance-strategy [weighted-roundrobin]. "
+                                    + "Supported values: round-robin, random, weighted-round-robin");
                 });
     }
 
