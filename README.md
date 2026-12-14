@@ -183,7 +183,7 @@ controller comes from the auto-configuration or from your application's componen
 
 * `routemate.management.http.enabled` is `true`
 * `routemate.enabled` and `routemate.management.enabled` are unset or `true`
-* the application is a web application
+* the application is a servlet (Spring MVC) web application; reactive (WebFlux) applications never get them
 
 To turn them on:
 

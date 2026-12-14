@@ -7,7 +7,9 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplicat
 /**
  * Matches when the HTTP management endpoints of {@link DataSourceManagementController} may be registered:
  * {@code routemate.enabled} and {@code routemate.management.enabled} are absent or {@code true},
- * {@code routemate.management.http.enabled} is {@code true}, and the application is a web application.
+ * {@code routemate.management.http.enabled} is {@code true}, and the application is a servlet (Spring MVC)
+ * web application. The controller and its error handling are written for Spring MVC, so reactive (WebFlux)
+ * applications never get the endpoints.
  * <p>
  * The condition is declared on the controller class and on the auto-configuration's bean method, so the
  * endpoints stay off when the application's component scan covers this package.
@@ -30,7 +32,7 @@ public class ManagementHttpEndpointCondition extends AllNestedConditions {
     static class ManagementHttpEnabled {
     }
 
-    @ConditionalOnWebApplication
-    static class WebApplication {
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    static class ServletWebApplication {
     }
 }

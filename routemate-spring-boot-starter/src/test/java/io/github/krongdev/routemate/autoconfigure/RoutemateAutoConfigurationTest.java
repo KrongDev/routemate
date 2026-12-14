@@ -17,6 +17,7 @@ import org.springframework.boot.autoconfigure.http.HttpMessageConvertersAutoConf
 import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration;
 import org.springframework.boot.autoconfigure.web.servlet.WebMvcAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.context.runner.ReactiveWebApplicationContextRunner;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
@@ -121,6 +122,20 @@ class RoutemateAutoConfigurationTest {
                 .withPropertyValues(
                         "routemate.management.http.enabled=true",
                         "routemate.management.enabled=false")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(DataSourceManager.class);
+                    assertThat(context).doesNotHaveBean(DataSourceManagementController.class);
+                });
+    }
+
+    @Test
+    @DisplayName("Reactive web application registers the manager but never the controller")
+    void reactiveWebApplicationDoesNotRegisterController() {
+        new ReactiveWebApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(RoutemateAutoConfiguration.class))
+                .withPropertyValues(COMMON_PROPERTIES)
+                .withPropertyValues("routemate.management.http.enabled=true")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).hasSingleBean(DataSourceManager.class);

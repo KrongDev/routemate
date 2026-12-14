@@ -19,6 +19,8 @@ dependencies {
     testImplementation "org.springframework.boot:spring-boot-starter-test"
     testImplementation "org.springframework.boot:spring-boot-starter-web"
     testImplementation "org.springframework.boot:spring-boot-starter-jdbc"
+    // Lets a reactive test context count as a reactive web application (@ConditionalOnWebApplication looks for WebFlux)
+    testImplementation "org.springframework:spring-webflux"
     testRuntimeOnly "com.h2database:h2"
 }
 
