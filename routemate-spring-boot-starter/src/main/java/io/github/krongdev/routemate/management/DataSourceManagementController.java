@@ -6,6 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.http.ResponseEntity;
 
@@ -44,6 +45,14 @@ public class DataSourceManagementController {
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<String> handleInvalidRequest(IllegalArgumentException e) {
+        log.warn("Rejected management request: {}", e.getClass().getName());
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Invalid request");
+    }
+
+    // A request body that cannot be read is an invalid request. Spring's default handling would log the parse
+    // message, which can quote the request body, including the password field.
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<String> handleUnreadableRequest(HttpMessageNotReadableException e) {
         log.warn("Rejected management request: {}", e.getClass().getName());
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Invalid request");
     }

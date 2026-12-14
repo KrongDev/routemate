@@ -17,6 +17,7 @@ import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration;
 import org.springframework.boot.autoconfigure.web.servlet.WebMvcAutoConfiguration;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.http.MediaType;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -128,6 +129,35 @@ class DataSourceManagementControllerTest {
             assertControllerLoggedOnlyExceptionType(RuntimeException.class);
             assertThat(managerAppender.list).isNotEmpty();
             assertNoEventCarriesMarkerOrThrowable(managerAppender.list);
+        });
+    }
+
+    @Test
+    @DisplayName("POST with a malformed JSON body answers 400 with a fixed body and logs none of the body")
+    void malformedJsonAnswersBadRequestWithoutLoggingBody() {
+        webContextRunner.run(context -> {
+            mockMvc(context).perform(post(DATASOURCES_PATH)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"password\":\"" + MARKER + "-xyz\","))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().string("Invalid request"));
+
+            assertControllerLoggedOnlyExceptionType(HttpMessageNotReadableException.class);
+        });
+    }
+
+    @Test
+    @DisplayName("POST with a JSON value of the wrong type answers 400 with a fixed body and logs none of the body")
+    void mistypedJsonValueAnswersBadRequestWithoutLoggingBody() {
+        webContextRunner.run(context -> {
+            // Jackson quotes a value it cannot convert in its error message
+            mockMvc(context).perform(post(DATASOURCES_PATH)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"key\":\"r2\",\"weight\":\"" + MARKER + "-xyz\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().string("Invalid request"));
+
+            assertControllerLoggedOnlyExceptionType(HttpMessageNotReadableException.class);
         });
     }
 
