@@ -103,7 +103,8 @@ public class DataSourceManager {
                 try {
                     ((AutoCloseable) ds).close();
                 } catch (Exception e) {
-                    log.warn("Error closing DataSource [{}]", key);
+                    // The exception type only: its message can carry the JDBC URL or credentials
+                    log.warn("Error closing DataSource [{}]: {}", key, e.getClass().getName());
                 }
             }
         }
