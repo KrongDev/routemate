@@ -97,6 +97,12 @@ routemate:
     load-balance-strategy: weighted-round-robin
 ```
 
+* Every read replica needs a `url`; startup fails with a message naming the replica when it is missing.
+  `driver-class-name` is optional: when it is omitted, the driver is resolved from the JDBC URL.
+* `WRITE` is reserved for the write DataSource. Startup fails if a bound read replica name is exactly `WRITE`.
+* `routing.load-balance-strategy` accepts `round-robin` (default), `random` and `weighted-round-robin`, ignoring case.
+  Startup fails on any other value.
+
 ### Options (Per-Replica Connection Pool Tuning)
 
 Routemate allows fine-grained HikariCP configuration **per read replica**.
@@ -140,3 +146,37 @@ public class UserService {
     }
 }
 ```
+
+## Runtime Management
+
+Routemate registers a `DataSourceManager` bean that adds and removes read replicas while the application runs.
+It is registered by default; set `routemate.management.enabled=false` to turn it off.
+
+```java
+dataSourceManager.addReadDataSource("slave-3", "jdbc:mysql://localhost:3310/mydb", "read_user3", "read_password3", 1);
+dataSourceManager.removeReadDataSource("slave-3");
+```
+
+### HTTP Endpoints
+
+Routemate can also expose `DataSourceManager` over HTTP:
+
+* `POST /routemate/api/datasources` with a JSON body (`key`, `url`, `username`, `password`, `weight`)
+* `DELETE /routemate/api/datasources/{key}`
+
+These endpoints are **off by default**. They are registered only in a web application, only while
+`routemate.management.enabled` is not `false`, and only when you turn them on:
+
+```yaml
+routemate:
+  management:
+    http:
+      enabled: true
+```
+
+> **Security:** Routemate does not add authentication to these endpoints. Before you turn them on, use your
+> application's security configuration so that only administrators can call them.
+> Anyone who can call them can make the server connect to the JDBC URL in the request, and any host the server
+> can reach is a possible target. Restrict which hosts the server may connect to in your application or network as well.
+
+> The defaults in this section apply to versions **after** 1.0.1. In 1.0.1, the HTTP endpoints are registered by default.
