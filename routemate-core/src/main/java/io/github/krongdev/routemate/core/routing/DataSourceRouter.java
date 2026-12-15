@@ -184,9 +184,7 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         try {
             inUse = isRegisteredUnderAnotherKey(removed) || isWriteDataSourceOrItsTarget(removed);
         } catch (Exception e) {
-            if (isOrSuppressesInterruption(e)) {
-                Thread.currentThread().interrupt();
-            }
+            // isWriteDataSourceOrItsTarget has already restored the interrupt flag if a lookup was interrupted.
             // The write DataSource could not be resolved, so the removed DataSource may still be its target.
             // The exception type only: its message can carry the JDBC URL or credentials.
             log.warn("Not closing removed Read DataSource [{}]: the write DataSource could not be resolved: {}",
@@ -217,27 +215,17 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         return false;
     }
 
-    private static boolean isOrSuppressesInterruption(Exception e) {
-        if (e instanceof InterruptedException) {
-            return true;
-        }
-        for (Throwable suppressed : e.getSuppressed()) {
-            if (suppressed instanceof InterruptedException) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     /**
      * Whether the removed DataSource is the write DataSource or the target of one of its nested AOP proxies.
      * Every target borrowed from a {@link TargetSource}, static or not, is kept until the walk ends and then
      * released innermost first, because returning an outer target can change what the inner layers resolve to.
+     * Every release is attempted, whatever the walk or an earlier release threw. If a lookup or a release was
+     * interrupted, the interrupt flag is restored before this method returns or throws.
      *
      * @throws Exception if a layer cannot be resolved or released, or the proxies are nested more than
-     *                   {@value #MAX_WRITE_PROXY_DEPTH} layers deep. A failure of the walk is thrown with the
-     *                   release failures suppressed; otherwise the first release failure is thrown with the
-     *                   later ones suppressed.
+     *                   {@value #MAX_WRITE_PROXY_DEPTH} layers deep. The walk's failure wins over release
+     *                   failures, and the first release failure over later ones; the others are suppressed.
+     *                   An {@link Error} is thrown as is.
      */
     private boolean isWriteDataSourceOrItsTarget(DataSource removed) throws Exception {
         if (removed == writeDataSource) {
@@ -246,30 +234,39 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         List<TargetSource> borrowedFrom = new ArrayList<>();
         List<Object> borrowed = new ArrayList<>();
         boolean found = false;
-        Exception walkFailure = null;
-        List<Exception> releaseFailures;
+        Throwable walkFailure = null;
         try {
             found = walkWriteProxies(removed, borrowedFrom, borrowed);
-        } catch (Exception e) {
-            walkFailure = e;
-        } finally {
-            releaseFailures = releaseInnermostFirst(borrowedFrom, borrowed);
+        } catch (Throwable t) {
+            walkFailure = t;
+        }
+        List<Throwable> releaseFailures = releaseInnermostFirst(borrowedFrom, borrowed);
+
+        boolean interrupted = walkFailure instanceof InterruptedException;
+        for (Throwable releaseFailure : releaseFailures) {
+            interrupted |= releaseFailure instanceof InterruptedException;
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
 
-        if (walkFailure != null) {
-            for (Exception releaseFailure : releaseFailures) {
-                suppressUnlessSame(walkFailure, releaseFailure);
-            }
-            throw walkFailure;
+        Throwable failure = walkFailure;
+        if (failure == null && !releaseFailures.isEmpty()) {
+            failure = releaseFailures.get(0);
         }
-        if (!releaseFailures.isEmpty()) {
-            Exception first = releaseFailures.get(0);
-            for (Exception later : releaseFailures.subList(1, releaseFailures.size())) {
-                suppressUnlessSame(first, later);
-            }
-            throw first;
+        if (failure == null) {
+            return found;
         }
-        return found;
+        for (Throwable releaseFailure : releaseFailures) {
+            suppressUnlessSame(failure, releaseFailure);
+        }
+        if (failure instanceof Error error) {
+            throw error;
+        }
+        if (failure instanceof Exception exception) {
+            throw exception;
+        }
+        throw new IllegalStateException("Unexpected throwable while resolving the write DataSource", failure);
     }
 
     /** Walks the write DataSource's proxies, recording each borrowed target, until it finds the removed one. */
@@ -292,14 +289,14 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         return false;
     }
 
-    /** Releases every borrowed target, innermost first; a failing release does not stop the others. */
-    private static List<Exception> releaseInnermostFirst(List<TargetSource> borrowedFrom, List<Object> borrowed) {
-        List<Exception> failures = new ArrayList<>();
+    /** Releases every borrowed target, innermost first; a failing release, even an Error, does not stop the others. */
+    private static List<Throwable> releaseInnermostFirst(List<TargetSource> borrowedFrom, List<Object> borrowed) {
+        List<Throwable> failures = new ArrayList<>();
         for (int i = borrowed.size() - 1; i >= 0; i--) {
             try {
                 borrowedFrom.get(i).releaseTarget(borrowed.get(i));
-            } catch (Exception e) {
-                failures.add(e);
+            } catch (Throwable t) {
+                failures.add(t);
             }
         }
         return failures;
