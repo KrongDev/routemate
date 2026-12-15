@@ -20,6 +20,7 @@ import org.springframework.aop.target.SingletonTargetSource;
 import javax.sql.DataSource;
 import java.io.Closeable;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -37,6 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
@@ -857,6 +859,107 @@ class DataSourceRouterTest {
 
             assertThat(Thread.currentThread().isInterrupted()).isTrue();
             assertThat(events).containsExactly("get 1", "get 2", "release 1");
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    @DisplayName("An Error from a release propagates over an ordinary exception from the walk, which it suppresses")
+    void removeReadDataSourcePropagatesReleaseErrorOverWalkException() throws Exception {
+        List<String> events = new ArrayList<>();
+        LinkageError releaseError = new LinkageError("release failed");
+        IllegalStateException walkFailure = new IllegalStateException("lookup failed");
+        DataSourceRouter proxied = new DataSourceRouter(outerAroundFailingInner(events, releaseError, walkFailure),
+                new RoundRobinLoadBalancer());
+        DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        proxied.addReadDataSource("r1", replica, 1);
+
+        assertThatThrownBy(() -> proxied.removeReadDataSource("r1"))
+                .isSameAs(releaseError)
+                .satisfies(e -> assertThat(e.getSuppressed()).contains(walkFailure));
+
+        assertThat(events).containsExactly("get 1", "get 2", "release 1");
+        verify((AutoCloseable) replica, never()).close();
+    }
+
+    @Test
+    @DisplayName("An Error from a release propagates even when the walk exception has suppression disabled")
+    void removeReadDataSourcePropagatesReleaseErrorOverUnsuppressibleWalkException() throws Exception {
+        List<String> events = new ArrayList<>();
+        LinkageError releaseError = new LinkageError("release failed");
+        DataSourceRouter proxied = new DataSourceRouter(
+                outerAroundFailingInner(events, releaseError, new UnsuppressibleException("lookup failed")),
+                new RoundRobinLoadBalancer());
+        DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        proxied.addReadDataSource("r1", replica, 1);
+
+        assertThatThrownBy(() -> proxied.removeReadDataSource("r1")).isSameAs(releaseError);
+
+        assertThat(events).containsExactly("get 1", "get 2", "release 1");
+    }
+
+    @Test
+    @DisplayName("An InterruptedException that a lookup failure suppresses restores the interrupt flag")
+    void removeReadDataSourceRestoresInterruptSuppressedInsideLookupFailure() throws Exception {
+        RuntimeException lookupFailure = new RuntimeException("lookup failed");
+        lookupFailure.addSuppressed(new InterruptedException("lookup interrupted"));
+        DataSourceRouter proxied = new DataSourceRouter(
+                outerAroundFailingInner(new ArrayList<>(), null, lookupFailure), new RoundRobinLoadBalancer());
+        DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        proxied.addReadDataSource("r1", replica, 1);
+
+        try {
+            proxied.removeReadDataSource("r1");
+
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            verify((AutoCloseable) replica, never()).close();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    @DisplayName("An InterruptedException that causes a lookup failure restores the interrupt flag")
+    void removeReadDataSourceRestoresInterruptCausingLookupFailure() throws Exception {
+        RuntimeException lookupFailure = new RuntimeException("lookup failed",
+                new InterruptedException("lookup interrupted"));
+        DataSourceRouter proxied = new DataSourceRouter(
+                outerAroundFailingInner(new ArrayList<>(), null, lookupFailure), new RoundRobinLoadBalancer());
+        DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        proxied.addReadDataSource("r1", replica, 1);
+
+        try {
+            proxied.removeReadDataSource("r1");
+
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            verify((AutoCloseable) replica, never()).close();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    @DisplayName("A cause and suppressed cycle without an InterruptedException ends and does not interrupt the thread")
+    void removeReadDataSourceEndsOnCyclicFailureGraph() throws Exception {
+        RuntimeException first = new RuntimeException("lookup failed");
+        RuntimeException second = new RuntimeException("nested failure");
+        first.initCause(second);
+        second.addSuppressed(first);
+        DataSourceRouter proxied = new DataSourceRouter(
+                outerAroundFailingInner(new ArrayList<>(), null, first), new RoundRobinLoadBalancer());
+        DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        proxied.addReadDataSource("r1", replica, 1);
+
+        try {
+            // Runs in its own thread, so the interrupt flag is read there
+            boolean interrupted = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                proxied.removeReadDataSource("r1");
+                return Thread.currentThread().isInterrupted();
+            });
+
+            assertThat(interrupted).isFalse();
+            verify((AutoCloseable) replica, never()).close();
         } finally {
             Thread.interrupted();
         }

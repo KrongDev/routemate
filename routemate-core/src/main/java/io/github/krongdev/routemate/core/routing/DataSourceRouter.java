@@ -9,7 +9,11 @@ import java.sql.SQLException;
 import java.util.Map;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -220,12 +224,13 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
      * Every target borrowed from a {@link TargetSource}, static or not, is kept until the walk ends and then
      * released innermost first, because returning an outer target can change what the inner layers resolve to.
      * Every release is attempted, whatever the walk or an earlier release threw. If a lookup or a release was
-     * interrupted, the interrupt flag is restored before this method returns or throws.
+     * interrupted, also when a callback wrapped the {@link InterruptedException} as a cause or a suppressed
+     * exception, the interrupt flag is restored before this method returns or throws.
      *
      * @throws Exception if a layer cannot be resolved or released, or the proxies are nested more than
-     *                   {@value #MAX_WRITE_PROXY_DEPTH} layers deep. The walk's failure wins over release
-     *                   failures, and the first release failure over later ones; the others are suppressed.
-     *                   An {@link Error} is thrown as is.
+     *                   {@value #MAX_WRITE_PROXY_DEPTH} layers deep. The first {@link Error} wins, then the
+     *                   walk's failure, then the first release failure; the others are suppressed. An
+     *                   {@code Error} is thrown as is.
      */
     private boolean isWriteDataSourceOrItsTarget(DataSource removed) throws Exception {
         if (removed == writeDataSource) {
@@ -234,31 +239,31 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         List<TargetSource> borrowedFrom = new ArrayList<>();
         List<Object> borrowed = new ArrayList<>();
         boolean found = false;
-        Throwable walkFailure = null;
+        // The walk's failure first, then the release failures in release order
+        List<Throwable> failures = new ArrayList<>();
         try {
             found = walkWriteProxies(removed, borrowedFrom, borrowed);
         } catch (Throwable t) {
-            walkFailure = t;
+            failures.add(t);
         }
-        List<Throwable> releaseFailures = releaseInnermostFirst(borrowedFrom, borrowed);
+        failures.addAll(releaseInnermostFirst(borrowedFrom, borrowed));
 
-        boolean interrupted = walkFailure instanceof InterruptedException;
-        for (Throwable releaseFailure : releaseFailures) {
-            interrupted |= releaseFailure instanceof InterruptedException;
-        }
-        if (interrupted) {
+        if (containsInterruption(failures)) {
             Thread.currentThread().interrupt();
         }
-
-        Throwable failure = walkFailure;
-        if (failure == null && !releaseFailures.isEmpty()) {
-            failure = releaseFailures.get(0);
-        }
-        if (failure == null) {
+        if (failures.isEmpty()) {
             return found;
         }
-        for (Throwable releaseFailure : releaseFailures) {
-            suppressUnlessSame(failure, releaseFailure);
+
+        Throwable failure = failures.get(0);
+        for (Throwable candidate : failures) {
+            if (candidate instanceof Error) {
+                failure = candidate;
+                break;
+            }
+        }
+        for (Throwable other : failures) {
+            suppressUnlessSame(failure, other);
         }
         if (failure instanceof Error error) {
             throw error;
@@ -267,6 +272,31 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
             throw exception;
         }
         throw new IllegalStateException("Unexpected throwable while resolving the write DataSource", failure);
+    }
+
+    /**
+     * Whether any of the failures is an {@link InterruptedException} or has one among its causes and suppressed
+     * exceptions, searched through both. Each throwable is visited once, so a cyclic graph ends.
+     */
+    private static boolean containsInterruption(List<Throwable> failures) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Deque<Throwable> pending = new ArrayDeque<>(failures);
+        while (!pending.isEmpty()) {
+            Throwable current = pending.pop();
+            if (!visited.add(current)) {
+                continue;
+            }
+            if (current instanceof InterruptedException) {
+                return true;
+            }
+            if (current.getCause() != null) {
+                pending.push(current.getCause());
+            }
+            for (Throwable suppressed : current.getSuppressed()) {
+                pending.push(suppressed);
+            }
+        }
+        return false;
     }
 
     /** Walks the write DataSource's proxies, recording each borrowed target, until it finds the removed one. */
