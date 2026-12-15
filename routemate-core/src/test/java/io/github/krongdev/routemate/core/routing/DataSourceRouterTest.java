@@ -12,7 +12,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import org.springframework.aop.TargetSource;
 import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.aop.target.SingletonTargetSource;
 
 import javax.sql.DataSource;
 import java.io.Closeable;
@@ -593,6 +595,62 @@ class DataSourceRouterTest {
     }
 
     @Test
+    @DisplayName("Removing a read key does not close a DataSource that is the target of a write DataSource behind two proxies")
+    void removeReadDataSourceDoesNotCloseTargetOfNestedWriteProxies() throws Exception {
+        DataSource shared = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        DataSource outerProxy = proxyOf(new SingletonTargetSource(proxyOf(new SingletonTargetSource(shared))));
+        DataSourceRouter sharing = new DataSourceRouter(outerProxy, new RoundRobinLoadBalancer());
+        sharing.addReadDataSource("r1", shared, 1);
+
+        sharing.removeReadDataSource("r1");
+
+        verify((AutoCloseable) shared, never()).close();
+    }
+
+    @Test
+    @DisplayName("The in-use check on remove returns every target it borrows from the write DataSource's TargetSource")
+    void removeReadDataSourceReleasesBorrowedWriteTargets() throws Exception {
+        CountingTargetSource targetSource = new CountingTargetSource(mock(DataSource.class));
+        DataSourceRouter proxied = new DataSourceRouter(proxyOf(targetSource), new RoundRobinLoadBalancer());
+        DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        proxied.addReadDataSource("r1", replica, 1);
+
+        proxied.removeReadDataSource("r1");
+
+        verify((AutoCloseable) replica, times(1)).close();
+        assertThat(targetSource.gets).isPositive();
+        assertThat(targetSource.releases).isEqualTo(targetSource.gets);
+    }
+
+    @Test
+    @DisplayName("A write proxy that cannot be resolved keeps the removed DataSource open and is logged with the exception type only")
+    void removeReadDataSourceKeepsReplicaOpenWhenWriteProxyCannotBeResolved() throws Exception {
+        TargetSource unresolvable = new CountingTargetSource(null) {
+            @Override
+            public Object getTarget() {
+                throw new IllegalStateException("cannot resolve jdbc:h2:mem:" + MARKER);
+            }
+        };
+        DataSourceRouter proxied = new DataSourceRouter(proxyOf(unresolvable), new RoundRobinLoadBalancer());
+        DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        proxied.addReadDataSource("r1", replica, 1);
+
+        List<ILoggingEvent> events = captureRouterLog(() -> proxied.removeReadDataSource("r1"));
+
+        verify((AutoCloseable) replica, never()).close();
+        assertThat(events)
+                .filteredOn(event -> event.getLevel() == Level.WARN)
+                .singleElement()
+                .satisfies(event -> assertThat(event.getFormattedMessage())
+                        .contains("[r1]")
+                        .contains(IllegalStateException.class.getName()));
+        assertThat(events).allSatisfy(event -> {
+            assertThat(event.getFormattedMessage()).doesNotContain(MARKER);
+            assertThat(event.getThrowableProxy()).isNull();
+        });
+    }
+
+    @Test
     @DisplayName("A DataSource registered under two read keys is closed only when the last key is removed")
     void removeReadDataSourceClosesSharedReplicaWithItsLastKey() throws Exception {
         DataSource shared = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
@@ -620,6 +678,46 @@ class DataSourceRouterTest {
         DataSource visible = mock(DataSource.class);
         router.addReadDataSource("r\u0000", visible, 1);
         assertThat(router.getDataSource("r\u0000")).isSameAs(visible);
+    }
+
+    private static DataSource proxyOf(TargetSource targetSource) {
+        ProxyFactory proxyFactory = new ProxyFactory();
+        proxyFactory.setTargetSource(targetSource);
+        proxyFactory.setInterfaces(DataSource.class);
+        return (DataSource) proxyFactory.getProxy();
+    }
+
+    /** A non-static TargetSource that counts how often a target is borrowed and returned. */
+    private static class CountingTargetSource implements TargetSource {
+
+        private final DataSource target;
+        int gets;
+        int releases;
+
+        CountingTargetSource(DataSource target) {
+            this.target = target;
+        }
+
+        @Override
+        public Class<?> getTargetClass() {
+            return DataSource.class;
+        }
+
+        @Override
+        public boolean isStatic() {
+            return false;
+        }
+
+        @Override
+        public Object getTarget() {
+            gets++;
+            return target;
+        }
+
+        @Override
+        public void releaseTarget(Object target) {
+            releases++;
+        }
     }
 
     private static List<ILoggingEvent> captureRouterLog(Runnable action) {

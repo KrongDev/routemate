@@ -17,6 +17,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.aop.TargetSource;
+import org.springframework.aop.framework.Advised;
 
 import io.github.krongdev.routemate.core.balancer.LoadBalancer;
 import io.github.krongdev.routemate.core.balancer.RoundRobinLoadBalancer;
@@ -28,6 +30,7 @@ import io.github.krongdev.routemate.core.balancer.RoundRobinLoadBalancer;
 public class DataSourceRouter extends AbstractRoutingDataSource {
 
     private static final Logger log = LoggerFactory.getLogger(DataSourceRouter.class);
+    private static final int MAX_WRITE_PROXY_DEPTH = 8;
     private final DataSource writeDataSource;
     @Getter
     private final Map<String, DataSource> readDataSources = new ConcurrentHashMap<>();
@@ -170,34 +173,76 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         } finally {
             // The router owns closing a removed replica: once, whether or not removeWeight threw.
             // AutoCloseable covers HikariDataSource and java.io.Closeable.
-            if (ds instanceof AutoCloseable && isStillInUse(ds)) {
-                log.info("Not closing removed Read DataSource [{}]: it is still in use", key);
-            } else if (ds instanceof AutoCloseable closeable) {
-                try {
-                    closeable.close();
-                } catch (Exception e) {
-                    if (e instanceof InterruptedException) {
-                        Thread.currentThread().interrupt();
-                    }
-                    // The exception type only: its message can carry the JDBC URL or credentials
-                    log.warn("Error closing DataSource [{}]: {}", key, e.getClass().getName());
-                }
+            if (ds instanceof AutoCloseable closeable) {
+                closeUnlessStillInUse(key, ds, closeable);
             }
         }
     }
 
-    /**
-     * Whether a removed DataSource is the same object as the write DataSource (or its target, when the write
-     * DataSource is a proxy) or as a DataSource still registered under another read key.
-     */
-    private boolean isStillInUse(DataSource removed) {
-        if (removed == writeDataSource || removed == unwrapTarget(writeDataSource)) {
-            return true;
+    private void closeUnlessStillInUse(String key, DataSource removed, AutoCloseable closeable) {
+        boolean inUse;
+        try {
+            inUse = isRegisteredUnderAnotherKey(removed) || isWriteDataSourceOrItsTarget(removed);
+        } catch (Exception e) {
+            // The write DataSource could not be resolved, so the removed DataSource may still be its target.
+            // The exception type only: its message can carry the JDBC URL or credentials.
+            log.warn("Not closing removed Read DataSource [{}]: the write DataSource could not be resolved: {}",
+                    key, e.getClass().getName());
+            return;
         }
+        if (inUse) {
+            log.info("Not closing removed Read DataSource [{}]: it is still in use", key);
+            return;
+        }
+        try {
+            closeable.close();
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            // The exception type only: its message can carry the JDBC URL or credentials
+            log.warn("Error closing DataSource [{}]: {}", key, e.getClass().getName());
+        }
+    }
+
+    private boolean isRegisteredUnderAnotherKey(DataSource removed) {
         for (DataSource registered : readDataSources.values()) {
             if (registered == removed) {
                 return true;
             }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the removed DataSource is the write DataSource or the target of one of its nested AOP proxies.
+     * Each target borrowed from a {@link TargetSource} is released as soon as its layer has been compared,
+     * static or not.
+     *
+     * @throws Exception if a layer cannot be resolved or released, or the proxies are nested more than
+     *                   {@value #MAX_WRITE_PROXY_DEPTH} layers deep
+     */
+    private boolean isWriteDataSourceOrItsTarget(DataSource removed) throws Exception {
+        if (removed == writeDataSource) {
+            return true;
+        }
+        TargetSource targetSource = writeDataSource instanceof Advised advised ? advised.getTargetSource() : null;
+        for (int depth = 0; targetSource != null; depth++) {
+            if (depth == MAX_WRITE_PROXY_DEPTH) {
+                throw new IllegalStateException(
+                        "The write DataSource is nested in more than " + MAX_WRITE_PROXY_DEPTH + " proxies");
+            }
+            Object target = targetSource.getTarget();
+            TargetSource next;
+            try {
+                if (target == removed) {
+                    return true;
+                }
+                next = target instanceof Advised advised ? advised.getTargetSource() : null;
+            } finally {
+                targetSource.releaseTarget(target);
+            }
+            targetSource = next;
         }
         return false;
     }
