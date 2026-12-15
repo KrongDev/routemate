@@ -130,18 +130,25 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
             this.readDataSourceKeys.remove(key);
             try {
                 refreshRouting();
-            } catch (RuntimeException suppressed) {
-                e.addSuppressed(suppressed);
+            } catch (RuntimeException later) {
+                suppressUnlessSame(e, later);
             }
             if (loadBalancer != null) {
                 try {
                     loadBalancer.removeWeight(key);
-                } catch (RuntimeException suppressed) {
-                    e.addSuppressed(suppressed);
+                } catch (RuntimeException later) {
+                    suppressUnlessSame(e, later);
                 }
             }
             this.unhealthyKeys.remove(key);
             throw e;
+        }
+    }
+
+    /** Throwable.addSuppressed rejects the exception itself, which would hide it and end the rollback. */
+    private static void suppressUnlessSame(RuntimeException original, RuntimeException later) {
+        if (later != original) {
+            original.addSuppressed(later);
         }
     }
 

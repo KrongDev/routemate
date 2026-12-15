@@ -455,6 +455,40 @@ class DataSourceRouterTest {
     }
 
     @Test
+    @DisplayName("addReadDataSource throws the original exception without suppressing it in itself when a rollback step throws the same object")
+    void addReadDataSourceDoesNotSuppressExceptionInItself() {
+        DataSource rejected = mock(DataSource.class);
+        LoadBalancer balancer = mock(LoadBalancer.class);
+        IllegalStateException failure = new IllegalStateException("publish failed");
+        DataSourceRouter failing = new DataSourceRouter(writeDataSource, balancer) {
+            private boolean publishFailed;
+
+            @Override
+            protected DataSource resolveSpecifiedDataSource(Object dataSource) {
+                if (dataSource == rejected) {
+                    publishFailed = true;
+                    throw failure;
+                }
+                if (publishFailed) {
+                    // The rollback's refresh fails with the very same exception object
+                    publishFailed = false;
+                    throw failure;
+                }
+                return super.resolveSpecifiedDataSource(dataSource);
+            }
+        };
+        failing.addReadDataSource("read1", mock(DataSource.class), 1);
+
+        assertThatThrownBy(() -> failing.addReadDataSource("read3", rejected, 1))
+                .isSameAs(failure)
+                .satisfies(e -> assertThat(e.getSuppressed()).isEmpty());
+
+        verify(balancer).removeWeight("read3");
+        assertThat(failing.getReadDataSources()).doesNotContainKey("read3");
+        assertThat(failing.getReadDataSourceKeys()).doesNotContain("read3");
+    }
+
+    @Test
     @DisplayName("setReadDataSources applies the entries it validated even if the caller's map changes afterwards")
     void setReadDataSourcesAppliesTheValidatedEntries() {
         DataSource read3 = mock(DataSource.class);
