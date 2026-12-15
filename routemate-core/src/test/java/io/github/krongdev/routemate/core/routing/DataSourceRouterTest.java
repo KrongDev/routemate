@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.aop.TargetSource;
 import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.aop.target.HotSwappableTargetSource;
 import org.springframework.aop.target.SingletonTargetSource;
 
 import javax.sql.DataSource;
@@ -651,6 +652,138 @@ class DataSourceRouterTest {
     }
 
     @Test
+    @DisplayName("Releasing an outer write target that swaps the inner target does not hide that the removed DataSource is in use")
+    void removeReadDataSourceChecksInnerLayersBeforeReleasingOuterTargets() throws Exception {
+        DataSource shared = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        HotSwappableTargetSource innerTargetSource = new HotSwappableTargetSource(shared);
+        DataSource innerProxy = proxyOf(innerTargetSource);
+        DataSource other = mock(DataSource.class);
+        TargetSource outerTargetSource = new RecordingTargetSource("outer", innerProxy, new ArrayList<>(), null) {
+            @Override
+            public void releaseTarget(Object target) {
+                // Returning the outer target changes what the inner proxy resolves to
+                innerTargetSource.swap(other);
+            }
+        };
+        DataSourceRouter sharing = new DataSourceRouter(proxyOf(outerTargetSource), new RoundRobinLoadBalancer());
+        sharing.addReadDataSource("r1", shared, 1);
+
+        sharing.removeReadDataSource("r1");
+
+        verify((AutoCloseable) shared, never()).close();
+    }
+
+    @Test
+    @DisplayName("The in-use check releases every borrowed write target after the walk, innermost first, when it finds a match")
+    void removeReadDataSourceReleasesWriteTargetsInnermostFirstOnMatch() throws Exception {
+        DataSource shared = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        List<String> events = new ArrayList<>();
+        DataSourceRouter proxied = new DataSourceRouter(threeRecordingLayersAround(shared, events, null),
+                new RoundRobinLoadBalancer());
+        proxied.addReadDataSource("r1", shared, 1);
+
+        proxied.removeReadDataSource("r1");
+
+        verify((AutoCloseable) shared, never()).close();
+        assertThat(events).containsExactly(
+                "get 1", "get 2", "get 3", "release 3", "release 2", "release 1");
+    }
+
+    @Test
+    @DisplayName("The in-use check releases every borrowed write target after the walk, innermost first, when nothing matches")
+    void removeReadDataSourceReleasesWriteTargetsInnermostFirstWithoutMatch() throws Exception {
+        List<String> events = new ArrayList<>();
+        DataSourceRouter proxied = new DataSourceRouter(threeRecordingLayersAround(mock(DataSource.class), events, null),
+                new RoundRobinLoadBalancer());
+        DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        proxied.addReadDataSource("r1", replica, 1);
+
+        proxied.removeReadDataSource("r1");
+
+        verify((AutoCloseable) replica, times(1)).close();
+        assertThat(events).containsExactly(
+                "get 1", "get 2", "get 3", "release 3", "release 2", "release 1");
+    }
+
+    @Test
+    @DisplayName("A failing release of one write target still releases the others and keeps the removed DataSource open")
+    void removeReadDataSourceReleasesOtherWriteTargetsWhenOneReleaseFails() throws Exception {
+        List<String> events = new ArrayList<>();
+        DataSourceRouter proxied = new DataSourceRouter(
+                threeRecordingLayersAround(mock(DataSource.class), events,
+                        new UnsupportedOperationException("release failed for " + MARKER)),
+                new RoundRobinLoadBalancer());
+        DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        proxied.addReadDataSource("r1", replica, 1);
+
+        List<ILoggingEvent> logged = captureRouterLog(() -> proxied.removeReadDataSource("r1"));
+
+        verify((AutoCloseable) replica, never()).close();
+        assertThat(events).containsExactly(
+                "get 1", "get 2", "get 3", "release 3", "release 2", "release 1");
+        assertThat(logged)
+                .filteredOn(event -> event.getLevel() == Level.WARN)
+                .singleElement()
+                .satisfies(event -> assertThat(event.getFormattedMessage())
+                        .contains("[r1]")
+                        .contains(UnsupportedOperationException.class.getName()));
+        assertThat(logged).allSatisfy(event -> {
+            assertThat(event.getFormattedMessage()).doesNotContain(MARKER);
+            assertThat(event.getThrowableProxy()).isNull();
+        });
+    }
+
+    @Test
+    @DisplayName("An InterruptedException from releasing a write target restores the interrupt flag and keeps the DataSource open")
+    void removeReadDataSourceRestoresInterruptWhenReleaseIsInterrupted() throws Exception {
+        TargetSource interrupting = new RecordingTargetSource("1", mock(DataSource.class), new ArrayList<>(),
+                new InterruptedException("release interrupted"));
+        DataSourceRouter proxied = new DataSourceRouter(proxyOf(interrupting), new RoundRobinLoadBalancer());
+        DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        proxied.addReadDataSource("r1", replica, 1);
+
+        try {
+            proxied.removeReadDataSource("r1");
+
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            verify((AutoCloseable) replica, never()).close();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    @DisplayName("An InterruptedException suppressed by a failed write target lookup restores the interrupt flag")
+    void removeReadDataSourceRestoresInterruptSuppressedByLookupFailure() throws Exception {
+        TargetSource failingInner = new RecordingTargetSource("2", null, new ArrayList<>(), null) {
+            @Override
+            public Object getTarget() {
+                throw new IllegalStateException("lookup failed");
+            }
+        };
+        TargetSource interruptingOuter = new RecordingTargetSource("1", proxyOf(failingInner), new ArrayList<>(),
+                new InterruptedException("release interrupted"));
+        DataSourceRouter proxied = new DataSourceRouter(proxyOf(interruptingOuter), new RoundRobinLoadBalancer());
+        DataSource replica = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
+        proxied.addReadDataSource("r1", replica, 1);
+
+        try {
+            List<ILoggingEvent> logged = captureRouterLog(() -> proxied.removeReadDataSource("r1"));
+
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            verify((AutoCloseable) replica, never()).close();
+            // The lookup failure is the exception that propagates; the release failure is suppressed by it
+            assertThat(logged)
+                    .filteredOn(event -> event.getLevel() == Level.WARN)
+                    .singleElement()
+                    .satisfies(event -> assertThat(event.getFormattedMessage())
+                            .endsWith(": " + IllegalStateException.class.getName()));
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
     @DisplayName("A DataSource registered under two read keys is closed only when the last key is removed")
     void removeReadDataSourceClosesSharedReplicaWithItsLastKey() throws Exception {
         DataSource shared = mock(DataSource.class, withSettings().extraInterfaces(AutoCloseable.class));
@@ -685,6 +818,57 @@ class DataSourceRouterTest {
         proxyFactory.setTargetSource(targetSource);
         proxyFactory.setInterfaces(DataSource.class);
         return (DataSource) proxyFactory.getProxy();
+    }
+
+    /**
+     * Three nested proxies around {@code innermost}, each with a non-static {@link RecordingTargetSource} named
+     * "1" (outermost) to "3" (innermost). Layer "2" fails on release with {@code middleReleaseFailure} if given.
+     */
+    private static DataSource threeRecordingLayersAround(DataSource innermost, List<String> events,
+            Exception middleReleaseFailure) {
+        DataSource layer3 = proxyOf(new RecordingTargetSource("3", innermost, events, null));
+        DataSource layer2 = proxyOf(new RecordingTargetSource("2", layer3, events, middleReleaseFailure));
+        return proxyOf(new RecordingTargetSource("1", layer2, events, null));
+    }
+
+    /** A non-static TargetSource that records each borrow and release and can fail on release. */
+    private static class RecordingTargetSource implements TargetSource {
+
+        private final String name;
+        private final Object target;
+        private final List<String> events;
+        private final Exception releaseFailure;
+
+        RecordingTargetSource(String name, Object target, List<String> events, Exception releaseFailure) {
+            this.name = name;
+            this.target = target;
+            this.events = events;
+            this.releaseFailure = releaseFailure;
+        }
+
+        @Override
+        public Class<?> getTargetClass() {
+            return DataSource.class;
+        }
+
+        @Override
+        public boolean isStatic() {
+            return false;
+        }
+
+        @Override
+        public Object getTarget() throws Exception {
+            events.add("get " + name);
+            return target;
+        }
+
+        @Override
+        public void releaseTarget(Object target) throws Exception {
+            events.add("release " + name);
+            if (releaseFailure != null) {
+                throw releaseFailure;
+            }
+        }
     }
 
     /** A non-static TargetSource that counts how often a target is borrowed and returned. */

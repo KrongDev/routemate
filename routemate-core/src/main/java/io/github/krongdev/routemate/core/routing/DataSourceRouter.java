@@ -148,8 +148,8 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         }
     }
 
-    /** Throwable.addSuppressed rejects the exception itself, which would hide it and end the rollback. */
-    private static void suppressUnlessSame(RuntimeException original, RuntimeException later) {
+    /** Throwable.addSuppressed rejects the exception itself, which would hide the original exception. */
+    private static void suppressUnlessSame(Throwable original, Throwable later) {
         if (later != original) {
             original.addSuppressed(later);
         }
@@ -184,6 +184,9 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         try {
             inUse = isRegisteredUnderAnotherKey(removed) || isWriteDataSourceOrItsTarget(removed);
         } catch (Exception e) {
+            if (isOrSuppressesInterruption(e)) {
+                Thread.currentThread().interrupt();
+            }
             // The write DataSource could not be resolved, so the removed DataSource may still be its target.
             // The exception type only: its message can carry the JDBC URL or credentials.
             log.warn("Not closing removed Read DataSource [{}]: the write DataSource could not be resolved: {}",
@@ -214,18 +217,64 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
         return false;
     }
 
+    private static boolean isOrSuppressesInterruption(Exception e) {
+        if (e instanceof InterruptedException) {
+            return true;
+        }
+        for (Throwable suppressed : e.getSuppressed()) {
+            if (suppressed instanceof InterruptedException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Whether the removed DataSource is the write DataSource or the target of one of its nested AOP proxies.
-     * Each target borrowed from a {@link TargetSource} is released as soon as its layer has been compared,
-     * static or not.
+     * Every target borrowed from a {@link TargetSource}, static or not, is kept until the walk ends and then
+     * released innermost first, because returning an outer target can change what the inner layers resolve to.
      *
      * @throws Exception if a layer cannot be resolved or released, or the proxies are nested more than
-     *                   {@value #MAX_WRITE_PROXY_DEPTH} layers deep
+     *                   {@value #MAX_WRITE_PROXY_DEPTH} layers deep. A failure of the walk is thrown with the
+     *                   release failures suppressed; otherwise the first release failure is thrown with the
+     *                   later ones suppressed.
      */
     private boolean isWriteDataSourceOrItsTarget(DataSource removed) throws Exception {
         if (removed == writeDataSource) {
             return true;
         }
+        List<TargetSource> borrowedFrom = new ArrayList<>();
+        List<Object> borrowed = new ArrayList<>();
+        boolean found = false;
+        Exception walkFailure = null;
+        List<Exception> releaseFailures;
+        try {
+            found = walkWriteProxies(removed, borrowedFrom, borrowed);
+        } catch (Exception e) {
+            walkFailure = e;
+        } finally {
+            releaseFailures = releaseInnermostFirst(borrowedFrom, borrowed);
+        }
+
+        if (walkFailure != null) {
+            for (Exception releaseFailure : releaseFailures) {
+                suppressUnlessSame(walkFailure, releaseFailure);
+            }
+            throw walkFailure;
+        }
+        if (!releaseFailures.isEmpty()) {
+            Exception first = releaseFailures.get(0);
+            for (Exception later : releaseFailures.subList(1, releaseFailures.size())) {
+                suppressUnlessSame(first, later);
+            }
+            throw first;
+        }
+        return found;
+    }
+
+    /** Walks the write DataSource's proxies, recording each borrowed target, until it finds the removed one. */
+    private boolean walkWriteProxies(DataSource removed, List<TargetSource> borrowedFrom, List<Object> borrowed)
+            throws Exception {
         TargetSource targetSource = writeDataSource instanceof Advised advised ? advised.getTargetSource() : null;
         for (int depth = 0; targetSource != null; depth++) {
             if (depth == MAX_WRITE_PROXY_DEPTH) {
@@ -233,18 +282,27 @@ public class DataSourceRouter extends AbstractRoutingDataSource {
                         "The write DataSource is nested in more than " + MAX_WRITE_PROXY_DEPTH + " proxies");
             }
             Object target = targetSource.getTarget();
-            TargetSource next;
-            try {
-                if (target == removed) {
-                    return true;
-                }
-                next = target instanceof Advised advised ? advised.getTargetSource() : null;
-            } finally {
-                targetSource.releaseTarget(target);
+            borrowedFrom.add(targetSource);
+            borrowed.add(target);
+            if (target == removed) {
+                return true;
             }
-            targetSource = next;
+            targetSource = target instanceof Advised advised ? advised.getTargetSource() : null;
         }
         return false;
+    }
+
+    /** Releases every borrowed target, innermost first; a failing release does not stop the others. */
+    private static List<Exception> releaseInnermostFirst(List<TargetSource> borrowedFrom, List<Object> borrowed) {
+        List<Exception> failures = new ArrayList<>();
+        for (int i = borrowed.size() - 1; i >= 0; i--) {
+            try {
+                borrowedFrom.get(i).releaseTarget(borrowed.get(i));
+            } catch (Exception e) {
+                failures.add(e);
+            }
+        }
+        return failures;
     }
 
     private static void validateReadDataSource(String key, DataSource dataSource) {
