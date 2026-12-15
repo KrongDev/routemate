@@ -22,9 +22,9 @@ This example demonstrates master-slave routing using MySQL.
    ```
 
    This will start:
-   - Master: localhost:3306
-   - Slave 1: localhost:3307
-   - Slave 2: localhost:3308
+   - Master: localhost:3307
+   - Slave 1: localhost:3308
+   - Slave 2: localhost:3309
 
 2. **Run the Application**
 
@@ -58,7 +58,7 @@ You can test the API using curl or Postman.
    - Check the application logs.
    - Or, manually insert data into Slave 1 via MySQL Client:
      ```sql
-     -- In Slave 1 (port 3307)
+     -- In Slave 1 (port 3308)
      INSERT INTO users (name, email) VALUES ('Slave1User', 'slave1@test.com');
      ```
    - Then query the API. If you see 'Slave1User', it routed to Slave 1.

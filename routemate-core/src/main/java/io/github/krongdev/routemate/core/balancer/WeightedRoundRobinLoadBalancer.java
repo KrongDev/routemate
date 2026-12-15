@@ -1,23 +1,25 @@
 package io.github.krongdev.routemate.core.balancer;
 
-import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Weighted Round-Robin Load Balancer.
- * Uses a pre-calculated distribution list where keys are repeated by their
- * weight.
- * e.g. A(2), B(1) -> [A, A, B]
+ * Each selection maps a shared counter onto the weights of the healthy keys
+ * it is given, so the share of an unhealthy key is split by weight among the
+ * others.
+ * e.g. A(2), B(1) -> A, A, B, A, A, B, ...
+ * A key without a configured weight, or with a weight below 1, has weight 1.
  * Supports dynamic updates via AtomicReference.
  */
 public class WeightedRoundRobinLoadBalancer implements LoadBalancer {
 
-    private final AtomicReference<List<String>> distributionListRef = new AtomicReference<>();
-    private final AtomicInteger index = new AtomicInteger(0);
+    private final AtomicReference<Map<String, Integer>> weightsRef = new AtomicReference<>(Collections.emptyMap());
+    private final AtomicLong counter = new AtomicLong();
 
     public WeightedRoundRobinLoadBalancer(Map<String, Integer> weights) {
         updateWeights(weights);
@@ -25,49 +27,77 @@ public class WeightedRoundRobinLoadBalancer implements LoadBalancer {
 
     @Override
     public void updateWeights(Map<String, Integer> weights) {
-        List<String> builtList = new ArrayList<>();
+        Map<String, Integer> replacement = new HashMap<>();
         if (weights != null) {
             weights.forEach((key, weight) -> {
-                if (weight < 1) weight = 1;
-                for (int i = 0; i < weight; i++) {
-                    builtList.add(key);
+                if (key == null) {
+                    throw new IllegalArgumentException("Weight key must not be null");
                 }
+                if (weight == null) {
+                    throw new IllegalArgumentException("Weight of key [" + key + "] must not be null");
+                }
+                replacement.put(key, weight);
             });
         }
 
-        this.distributionListRef.set(Collections.unmodifiableList(builtList));
-        this.index.set(0); // reset on weight update
+        this.weightsRef.set(Collections.unmodifiableMap(replacement));
+        this.counter.set(0); // reset on weight update
+    }
+
+    @Override
+    public void setWeight(String key, int weight) {
+        if (key == null) {
+            throw new IllegalArgumentException("Weight key must not be null");
+        }
+        weightsRef.updateAndGet(current -> {
+            Map<String, Integer> next = new HashMap<>(current);
+            next.put(key, weight);
+            return Collections.unmodifiableMap(next);
+        });
+    }
+
+    @Override
+    public void removeWeight(String key) {
+        weightsRef.updateAndGet(current -> {
+            if (!current.containsKey(key)) {
+                return current;
+            }
+            Map<String, Integer> next = new HashMap<>(current);
+            next.remove(key);
+            return Collections.unmodifiableMap(next);
+        });
     }
 
     @Override
     public String select(List<String> healthyKeys) {
-        if (healthyKeys == null || healthyKeys.isEmpty()) {
+        if (healthyKeys == null) {
             return null;
         }
-
-        // overflow protection
-        int idx = index.getAndIncrement();
-        if (idx > 1_000_000_000) {
-            index.set(0);
-            idx = 0;
+        // Snapshot the keys and the weights once, so the total and the lookup agree.
+        String[] keys = healthyKeys.toArray(new String[0]);
+        if (keys.length == 0) {
+            return null;
         }
-        idx = Math.abs(idx);
+        Map<String, Integer> weights = weightsRef.get();
 
-        List<String> distributionList = distributionListRef.get();
-        if (distributionList == null || distributionList.isEmpty()) {
-            return healthyKeys.get(idx % healthyKeys.size());
+        long totalWeight = 0;
+        for (String key : keys) {
+            totalWeight += weightOf(weights, key);
         }
 
-        int size = distributionList.size();
-        int startIndex = idx % size;
-
-        for (int i = 0; i < size; i++) {
-            String candidate = distributionList.get((startIndex + i) % size);
-            if (healthyKeys.contains(candidate)) {
-                return candidate;
+        long position = Math.floorMod(counter.getAndIncrement(), totalWeight);
+        for (String key : keys) {
+            position -= weightOf(weights, key);
+            if (position < 0) {
+                return key;
             }
         }
+        // Not reached: position is below totalWeight, the sum of the same weights.
+        return keys[keys.length - 1];
+    }
 
-        return healthyKeys.get(idx % healthyKeys.size());
+    private static int weightOf(Map<String, Integer> weights, String key) {
+        Integer weight = weights.get(key);
+        return weight == null || weight < 1 ? 1 : weight;
     }
 }

@@ -81,7 +81,7 @@ public class DataSourceHealthChecker implements SmartLifecycle {
 
     // ... checkHealth and isHealthy methods ...
 
-    private void checkHealth() {
+    void checkHealth() {
         Map<String, DataSource> dataSources = router.getReadDataSources();
 
         for (String key : router.getReadDataSourceKeys()) {
@@ -114,8 +114,35 @@ public class DataSourceHealthChecker implements SmartLifecycle {
                 return conn.isValid(timeoutSec);
             }
         } catch (SQLException e) {
-            log.warn("Health check failed for [{}]: {}", key, e.getMessage());
+            // The exception type and the SQLState only: the driver message can carry the JDBC URL or credentials.
+            // SQLException does not check the SQLState, so only a value in the standard form is logged.
+            String sqlState = e.getSQLState();
+            if (isStandardSqlState(sqlState)) {
+                log.warn("Health check failed for [{}]: {}, SQLState [{}]", key, e.getClass().getName(), sqlState);
+            } else {
+                log.warn("Health check failed for [{}]: {}", key, e.getClass().getName());
+            }
+            return false;
+        } catch (RuntimeException e) {
+            // A RuntimeException (e.g. a pool without a URL or driver) must not end the
+            // scheduled task: scheduleAtFixedRate never runs a task again after it throws.
+            // The exception type only: HikariCP puts the JDBC URL into the message of some of them.
+            log.warn("Health check failed for [{}]: {}", key, e.getClass().getName());
             return false;
         }
+    }
+
+    /** A SQLState is five characters, each an upper-case ASCII letter or a digit. */
+    private static boolean isStandardSqlState(String sqlState) {
+        if (sqlState == null || sqlState.length() != 5) {
+            return false;
+        }
+        for (int i = 0; i < sqlState.length(); i++) {
+            char c = sqlState.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))) {
+                return false;
+            }
+        }
+        return true;
     }
 }

@@ -6,7 +6,7 @@ plugins {
 }
 
 dependencies {
-    api "io.github.krongdev:routemate-core:1.0.0"
+    api project(':routemate-core')
 
     implementation "org.springframework.boot:spring-boot-starter-aop:${springBootVersion}"
     implementation "org.springframework.boot:spring-boot-autoconfigure:${springBootVersion}"
@@ -15,6 +15,18 @@ dependencies {
     compileOnly "org.springframework.boot:spring-boot-starter-jdbc:${springBootVersion}"
 
     annotationProcessor "org.springframework.boot:spring-boot-configuration-processor:${springBootVersion}"
+
+    testImplementation "org.springframework.boot:spring-boot-starter-test"
+    testImplementation "org.springframework.boot:spring-boot-starter-web"
+    testImplementation "org.springframework.boot:spring-boot-starter-jdbc"
+    // Lets a reactive test context count as a reactive web application (@ConditionalOnWebApplication looks for WebFlux)
+    testImplementation "org.springframework:spring-webflux"
+    testRuntimeOnly "com.h2database:h2"
+}
+
+// Lets the configuration processor merge META-INF/additional-spring-configuration-metadata.json
+tasks.named('compileJava') {
+    inputs.files(tasks.named('processResources'))
 }
 
 mavenPublishing {

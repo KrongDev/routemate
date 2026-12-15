@@ -29,7 +29,7 @@ public class DataSourceManager {
     }
 
     public void addReadDataSource(String key, String url, String username, String password, int weight) {
-        if (key == null || key.trim().isEmpty())
+        if (isBlankKey(key))
             throw new IllegalArgumentException("key must not be empty");
         if (url == null || url.trim().isEmpty())
             throw new IllegalArgumentException("url must not be empty");
@@ -39,9 +39,8 @@ public class DataSourceManager {
             throw new IllegalStateException("DataSource key already exists: " + key);
         }
 
-        log.info("Request to add DataSource key=[{}]", key); // Keep INFO for request receipt, WARN for actual change?
-                                                             // User asked for WARN.
-        log.warn("Adding new Read DataSource: key=[{}], url=[{}]", key, url);
+        log.info("Request to add DataSource key=[{}]", key);
+        log.warn("Adding new Read DataSource: key=[{}]", key);
 
         HikariDataSource ds = new HikariDataSource();
         ds.setJdbcUrl(url);
@@ -59,7 +58,8 @@ public class DataSourceManager {
         try (Connection conn = ds.getConnection()) {
             log.info("DataSource [{}] connection test successful.", key);
         } catch (SQLException e) {
-            log.error("Failed to validate new DataSource key={} url={} : {}", key, url, e.getMessage());
+            // The JDBC URL and the driver message can carry credentials; the caller gets them through the cause
+            log.error("Failed to validate new DataSource key={}", key);
             ds.close();
             throw new RuntimeException("Failed to connect to new DataSource", e);
         }
@@ -67,14 +67,14 @@ public class DataSourceManager {
         try {
             router.addReadDataSource(key, ds, weight);
         } catch (Exception e) {
-            log.error("Failed to register DataSource with Router key={}", key, e);
+            log.error("Failed to register DataSource with Router key={}", key);
             ds.close(); // Safety close
             throw e;
         }
     }
 
     public void removeReadDataSource(String key) {
-        if (key == null || key.trim().isEmpty())
+        if (isBlankKey(key))
             throw new IllegalArgumentException("key must not be empty");
 
         log.warn("Removing Read DataSource: key=[{}]", key);
@@ -91,21 +91,14 @@ public class DataSourceManager {
             throw new IllegalArgumentException("Cannot remove WRITE DataSource");
         }
 
+        // The router closes the removed DataSource
         router.removeReadDataSource(key);
+    }
 
-        if (ds instanceof HikariDataSource) {
-            log.info("Closing HikariDataSource for key={}", key);
-            ((HikariDataSource) ds).close();
-        } else {
-            // Try to close if it implements AutoCloseable (though DataSource interface
-            // doesn't extend it)
-            if (ds instanceof AutoCloseable) {
-                try {
-                    ((AutoCloseable) ds).close();
-                } catch (Exception e) {
-                    log.warn("Error closing DataSource [{}]", key, e);
-                }
-            }
-        }
+    /** A key is blank when it is null or every code point is whitespace, a space character or a control character. */
+    private static boolean isBlankKey(String key) {
+        return key == null || key.codePoints().allMatch(codePoint -> Character.isWhitespace(codePoint)
+                || Character.isSpaceChar(codePoint)
+                || Character.isISOControl(codePoint));
     }
 }
